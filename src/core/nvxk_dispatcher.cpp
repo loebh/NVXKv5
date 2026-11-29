@@ -158,6 +158,12 @@ DispatchDecision select_gemm_backend(size_t M, size_t N, size_t K,
         return dec;
     }
 
+    if (has_native_avx2 && elem_bytes == sizeof(float) && N <= 4 && M >= 16 && K >= 8) {
+        dec.selected_backend = BackendKind::NvxkNative;
+        dec.reason = "Thin-N workload (N<=4); routing to NVXK native AVX2 Thin-N kernel";
+        return dec;
+    }
+
     if (blis_info.available && dec.flops >= cfg.blis_gemm_flops_threshold) {
         dec.selected_backend = BackendKind::Blis;
         dec.reason = "Large GEMM (>= blis_gemm_flops_threshold) with BLIS linked; routing to BLIS";

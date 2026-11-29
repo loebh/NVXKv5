@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <nvxk.h>
+#include "nvxk_internal.h"
 
 #if defined(_WIN32)
 #include <malloc.h>
@@ -417,18 +418,48 @@ int main(int argc, char** argv) {
                         XK_gemm_ikj(A.data(), B.data(), C.data(), M, K, N);
                     }, maybe_flush, opt.runs, opt.cold_cache);
                 } else if (alg == "blocked") {
+                    XK_WorkloadDesc wd(M, K, N);
+                    wd.mode = XK_ExecMode::Manual;
+                    wd.manual_threads = 1;
+                    wd.manual_mc = 64; wd.manual_kc = 64; wd.manual_nc = 64;
+                    ws_bytes = XK_plan_gemm(wd, profile).required_workspace_bytes;
                     st = measure_time([&]() {
                         XK_gemm_blocked(A.data(), B.data(), C.data(), M, K, N, 64);
                     }, maybe_flush, opt.runs, opt.cold_cache);
                 } else if (alg == "avx2") {
+                    XK_WorkloadDesc wd(M, K, N);
+                    wd.mode = XK_ExecMode::Manual;
+                    wd.manual_threads = 1;
+                    ws_bytes = XK_plan_gemm(wd, profile).required_workspace_bytes;
+                    if (ws_bytes == 0 && XK_has_avx2_fma()) {
+                        const size_t mc = std::min<size_t>(M, 240), kc = std::min<size_t>(K, 256), nc = std::min<size_t>(N, 1024);
+                        ws_bytes = (mc * kc + kc * nc) * sizeof(float);
+                    }
                     st = measure_time([&]() {
                         XK_gemm_avx2(A.data(), B.data(), C.data(), M, K, N);
                     }, maybe_flush, opt.runs, opt.cold_cache);
                 } else if (alg == "avx2_asm") {
+                    XK_WorkloadDesc wd(M, K, N);
+                    wd.mode = XK_ExecMode::Manual;
+                    wd.manual_threads = 1;
+                    wd.prefer_asm_kernel = true;
+                    ws_bytes = XK_plan_gemm(wd, profile).required_workspace_bytes;
+                    if (ws_bytes == 0 && XK_has_avx2_fma()) {
+                        const size_t mc = std::min<size_t>(M, 240), kc = std::min<size_t>(K, 256), nc = std::min<size_t>(N, 1024);
+                        ws_bytes = (mc * kc + kc * nc) * sizeof(float);
+                    }
                     st = measure_time([&]() {
                         XK_gemm_avx2_asm(A.data(), B.data(), C.data(), M, K, N);
                     }, maybe_flush, opt.runs, opt.cold_cache);
                 } else if (alg == "omp") {
+                    XK_WorkloadDesc wd(M, K, N);
+                    wd.mode = XK_ExecMode::Manual;
+                    wd.manual_threads = req_t;
+                    ws_bytes = XK_plan_gemm(wd, profile).required_workspace_bytes;
+                    if (ws_bytes == 0 && XK_has_avx2_fma()) {
+                        const size_t mc = std::min<size_t>(M, 240), kc = std::min<size_t>(K, 256), nc = std::min<size_t>(N, 1024);
+                        ws_bytes = (mc * kc * static_cast<size_t>(std::max(1, req_t)) + kc * nc) * sizeof(float);
+                    }
                     st = measure_time([&]() {
                         XK_gemm_omp(A.data(), B.data(), C.data(), M, K, N, req_t, &used_t);
                     }, maybe_flush, opt.runs, opt.cold_cache);

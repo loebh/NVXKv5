@@ -1,213 +1,159 @@
-# NVXK Unified Computing Engine (v5.0.0)
+# NVXK — Native Vector eXecution Kernels (v5.0.0 — Web-Only Platform)
 
-**NVXK** (*Native Vector eXecution Kernels*) là bộ máy tính toán số học trên CPU viết bằng **C++17**, được thiết kế theo kiến trúc phân tầng rõ ràng. **NVXK Core** đảm nhiệm toàn bộ API công khai, lập kế hoạch thực thi (Adaptive Planner), quản lý bộ nhớ tạm (`XK_Workspace`), điều phối backend, kiểm định độ chính xác số học và chẩn đoán phần cứng — đồng thời tích hợp có chọn lọc 3 thư viện tùy chọn:
+**NVXK** (*Native Vector eXecution Kernels*) is a C++17 CPU numerical computing engine and Web-based Performance Engineering Platform. **NVXK Core** provides portable runtime-dispatched GEMM microkernels, an adaptive cache/thread execution planner, 64-byte aligned workspace management (`XK_Workspace`), numerical validation against `f64` references, and a Web-only local observability & benchmarking workbench (`nvxk_workbench`).
 
-- **Google Highway (`1.4.0`)** — Hệ thống SIMD đa kiến trúc tự động chọn tập lệnh lúc chạy (`AVX3_SPR`, `AVX3`, `AVX2`, `SSE4`, `NEON`, `SVE`, `Scalar`) cho các phép toán vector, rút gọn (`dot`, `sum`, `max`), hàm kích hoạt AI (`relu`, `exp`, `sigmoid`, `gelu`, `softmax`, `layernorm`) và `gemv` (`include/nvxk/simd.hpp`).
-- **BLIS (`0.8.1-195`)** — Thư viện đại số tuyến tính tùy chọn (`bli_sgemm`, `bli_dgemm`, `bli_syrk`, `bli_trsm`) hỗ trợ stride tổng quát zero-copy cho ma trận lớn (`include/nvxk/blas_backend.hpp`).
-- **hwloc (`3.0.0a1-git`)** — Thư viện dò topology phần cứng tùy chọn (socket, nhân vật lý, luồng logic, cache L1/L2/L3, NUMA và ghim luồng vào nhân CPU) trong `include/nvxk/topology.hpp`; tự động chuyển sang bộ dò CPUID/OS gốc nếu không cài `libhwloc`.
-
-Toàn bộ giao diện lập trình **C++ (`include/nvxk.h`)** và **C ABI (`include/nvxk_c.h`)** từ bản v3.0.0, các kernel AVX2+FMA `6×16` / `Thin-M`, Web Workbench và Desktop ImGui UI đều giữ nguyên khả năng tương thích ngược 100%.
+> **Architecture Note (v5.0.0 Web-Only):** The legacy native Desktop UI (`ui/imgui`, GLFW/ImPlot) has been completely removed. NVXK now standardizes exclusively on a zero-dependency, offline-first **Web UI** (`ui/web/index.html`) served over loopback (`127.0.0.1`) by the C++17 `nvxk_workbench` HTTP server. For end-user explanations of metrics, SIMD concepts, and bottleneck diagnostics, open the built-in **Knowledge Center** inside the Web UI.
 
 ---
 
-## Mục lục
-1. [Kiến thức nền cho người mới (Từ con số 0)](#1-kiến-thức-nền-cho-người-mới-từ-con-số-0)
-2. [Kiến trúc phân tầng & Chính sách điều phối](#2-kiến-thức-kiến-trúc-phân-tầng--chính-sách-điều-phối)
-3. [Cài đặt môi trường & Biên dịch (Copy-Paste)](#3-cài-đặt-môi-trường--biên-dịch-copy-paste)
-4. [Hướng dẫn sử dụng CLI (`nvxk_cli` và `nvxk`)](#4-hướng-dẫn-sử-dụng-cli-nvxk_cli-và-nvxk)
-5. [Mở giao diện Web UI & Desktop UI](#5-mở-giao-diện-web-ui--desktop-ui)
-6. [Tích hợp vào dự án C / C++ khác](#6-tích-hợp-vào-dự-án-c--c-khác)
-7. [Phát triển thêm Backend mới](#7-phát-triển-thêm-backend-mới)
-8. [Tài liệu chi tiết, Kiểm định & Trạng thái tính năng](#8-tài-liệu-chi-tiết-kiểm-định--trạng-thái-tính-năng)
-$dist = "NVXK_final"
-Remove-Item $dist, "$dist.zip" -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force -Path "$dist\ui\web", "$dist\results" | Out-Null
+## Table of Contents
 
-# 1. Copy các file chạy, DLL thư viện, giao diện Web và README
-Copy-Item nvxk.exe, nvxk_cli.exe, nvxk_workbench.exe, my_app.exe, nvxk.dll, README.md -Destination $dist -ErrorAction SilentlyContinue
-Copy-Item ui\web\index.html -Destination "$dist\ui\web\"
-Copy-Item results\*.csv -Destination "$dist\results\" -ErrorAction SilentlyContinue
-
-# 2. Copy kèm DLL runtime của MSYS2 UCRT64 để chạy được trên máy không cài MSYS2
-$msysBin = "C:\msys64\ucrt64\bin"
-@("libgomp-1.dll", "libstdc++-6.dll", "libgcc_s_seh-1.dll", "libwinpthread-1.dll") | ForEach-Object {
-    $dll = Join-Path $msysBin $_
-    if (Test-Path $dll) { Copy-Item $dll -Destination $dist }
-}
-
-# 3. Nén thành 1 file NVXK_final.zip
-Compress-Archive -Path "$dist\*" -DestinationPath "$dist.zip" -Force
-Write-Host "Da dong goi xong: $dist.zip"
----
-
-## 1. Kiến thức nền cho người mới (Từ con số 0)
-
-Nếu bạn chưa từng biên dịch dự án C++ trước đây, chỉ cần nắm 4 khái niệm ngắn gọn sau:
-
-- **Compiler (Trình biên dịch — `g++` / `clang++` / `MSVC`)**: Công cụ dịch mã nguồn `.cpp` (con người đọc) thành file chạy `.exe` (Windows) hoặc file thực thi (Linux/macOS).
-- **Build System (`CMake` hoặc `mingw32-make` / `make`)**: Thay vì phải gõ tay từng lệnh `g++` dài hàng trăm chữ, file `CMakeLists.txt` và `makefile` đã viết sẵn toàn bộ công thức biên dịch để bạn chạy chỉ bằng 1–2 dòng lệnh.
-- **SIMD (`AVX2`, `FMA`, `AVX-512`)**: Cơ chế giúp 1 nhân CPU xử lý cùng lúc 8 hoặc 16 số thực (`float`) trong một nhịp lệnh thay vì tính từng số một. NVXK tự kiểm tra CPU lúc chạy để chọn đường chạy nhanh nhất mà không làm treo máy đời cũ.
-- **Thư mục `benchmark/` và `benchmarks/` khác nhau thế nào?**
-  - `benchmark/` (số ít): Thư viện lõi của Workbench UI (chạy đo đạc, phân tích kết quả, xuất báo cáo).
-  - `benchmarks/` (số nhiều): Chương trình CLI đo GEMM độc lập (`nvxk.exe`). Không xóa nhầm một trong hai thư mục này vì cả hai đều được biên dịch độc lập.
+1. [Architecture Overview](#1-architecture-overview)
+2. [Source Code Structure](#2-source-code-structure)
+3. [Dependencies](#3-dependencies)
+4. [Build & Installation](#4-build--installation)
+5. [Running the Web Workbench & CLI](#5-running-the-web-workbench--cli)
+6. [API Reference (C/C++ & REST)](#6-api-reference-cc--rest)
+7. [Testing & Verification](#7-testing--verification)
+8. [Benchmarking & Overhead Control](#8-benchmarking--overhead-control)
+9. [Troubleshooting](#9-troubleshooting)
+10. [License](#10-license)
 
 ---
 
-## 2. Kiến trúc phân tầng & Chính sách điều phối
+## 1. Architecture Overview
+
+NVXK enforces a strict single-direction dependency graph (DAG). No third-party headers (`hwy/*`, `blis/*`, `hwloc.h`) leak into public headers under `include/`.
 
 ```text
-Layer 5 — Giao diện người dùng  : nvxk_cli | nvxk | nvxk_workbench (Web UI) | nvxk_desktop (ImGui)
-Layer 4 — Kiểm định & Đo lường  : nvxk-test | nvxk-unified-test | workbench-test | Benchmark Engine
-Layer 1 — NVXK Core             : Public C/C++ API | RuntimeConfig | Planner | Dispatcher | Workspace
-Layer 2 — Trí tuệ phần cứng     : nvxk::topology (hwloc 3.0.0a1 -> fallback CPUID/OS gốc)
-Layer 3 — Backend tính toán     : NVXK Native AVX2/ASM | Google Highway SIMD | BLIS Matrix | Scalar Ref
+Layer 5 — Web UI & CLI           : ui/web/index.html (Offline Canvas 2D) | nvxk_workbench | nvxk_cli | nvxk
+Layer 4 — Workbench Engine       : benchmark/{runner,insights,reports} | diagnostics/cpu | adapters/core_adapter
+Layer 1 — NVXK Core              : Public C/C++ API | RuntimeConfig | Adaptive Planner | Dispatcher | XK_Workspace
+Layer 2 — Hardware Intelligence  : nvxk::topology (optional hwloc 3.0.0a1 -> native CPUID/OS fallback)
+Layer 3 — Computational Backends : NVXK Native AVX2+FMA (6x16 / ASM / Thin-M) | Google Highway SIMD | Optional BLIS | Scalar Ref
 ```
 
-- **Đồ thị phụ thuộc 1 chiều (Strict DAG)**: Không phụ thuộc vòng tròn; không để lọt bất kỳ header bên thứ ba nào (`hwy/*`, `blis/*`, `hwloc.h`) ra thư mục `include/`.
-- **Chính sách điều phối có thể giải thích (`src/core/nvxk_dispatcher.cpp`)**:
-  - Ma trận rất nhỏ (`2*M*N*K < 8192` FLOPs) → `Scalar` (tránh tốn chi phí chia khối và tạo luồng OpenMP).
-  - Ma trận mỏng `Thin-M` kiểu `f32` (`M <= 4, N >= 16, K >= 8`) → `NVXK Native Thin-M` (streaming trực tiếp, `0 KiB` workspace).
-  - Ma trận lớn (`2*M*N*K >= 2e7`, khi có `libblis`) → `BLIS` (số luồng giới hạn theo topology thực tế).
-  - Ma trận tổng quát trên CPU có AVX2+FMA → `NVXK Native 6×16` (`f32`) / `6×8` (`f64`).
-  - Phép toán vector (`n >= 16`, khi bật Highway) → `Google Highway` (`HWY_DYNAMIC_DISPATCH`).
-  - Máy không có AVX2/FMA hoặc thiếu thư viện ngoài → Tự động hạ cấp an toàn về `Scalar` / `NVXK Native`.
+### Portable Binary & Runtime Dispatch
+NVXK Core is compiled **without** global `-mavx2`, `-mfma`, or `-march=native` flags. SIMD kernels use per-function `__attribute__((target("avx2,fma")))` guarded by runtime `CPUID` + `XGETBV` checks, while vector/AI kernels use Google Highway `HWY_DYNAMIC_DISPATCH`. The same binary runs safely on older Intel Core i3 CPUs (automatic Scalar fallback) and modern AVX2/FMA/AVX-512 CPUs.
 
 ---
 
-## 3. Cài đặt môi trường & Biên dịch (Copy-Paste)
+## 2. Source Code Structure
 
-### A. Trên Windows 10/11 (MSYS2 UCRT64 + PowerShell)
-
-1. **Cài MSYS2**: Tải và cài đặt tại `https://www.msys2.org/` (mặc định vào `C:\msys64`).
-2. **Mở terminal `MSYS2 UCRT64`** (từ Start Menu) và chạy lệnh cài bộ công cụ GCC, Make, CMake:
-   ```bash
-   pacman -Syu --noconfirm
-   pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-make mingw-w64-ucrt-x86_64-cmake
-   ```
-3. **Mở PowerShell ngay tại thư mục gốc dự án NVXK**, nạp `PATH` và biên dịch + chạy kiểm thử:
-   ```powershell
-   $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;$env:PATH"
-
-   # Dọn bản build cũ và biên dịch toàn bộ (CLI, DLL, Web UI, Test)
-   mingw32-make clean
-   mingw32-make -j4 all
-
-   # Chạy đủ 3 bộ test + kiểm định chéo CLI
-   mingw32-make test
-   .\nvxk_cli.exe --verify
-   ```
-
-> **Mẹo**: Nếu muốn dùng **CMake** thay cho `mingw32-make`:
-> ```powershell
-> $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;$env:PATH"
-> cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
-> cmake --build build -j
-> ctest --test-dir build --output-on-failure
-> ```
-
-### B. Trên Linux (Ubuntu / Debian / WSL)
-
-1. **Cài gói biên dịch cơ bản**:
-   ```bash
-   sudo apt-get update
-   sudo apt-get install -y build-essential cmake libomp-dev
-   ```
-   *(Tùy chọn: cài thêm `libhwloc-dev` và `libblis-dev` nếu muốn bật sẵn hwloc/BLIS hệ thống).*
-2. **Biên dịch và chạy kiểm thử**:
-   ```bash
-   # Cách 1: Dùng Makefile (nhanh, mặc định bật Google Highway)
-   make clean && make -j$(nproc) all
-   make test
-   ./nvxk_cli --verify
-
-   # Cách 2: Chạy kiểm tra bộ nhớ với ASan + UBSan
-   make test-san
-
-   # Cách 3: Dùng CMake
-   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNVXK_ENABLE_HIGHWAY=ON -DNVXK_ENABLE_HWLOC=ON -DNVXK_ENABLE_BLIS=OFF
-   cmake --build build --parallel
-   ctest --test-dir build --output-on-failure
-   ```
-
-### C. Các cờ tùy chỉnh khi biên dịch bằng `make` / `mingw32-make`
-
-| Lệnh | Ý nghĩa |
-| :--- | :--- |
-| `make all ENABLE_HIGHWAY=1 ENABLE_HWLOC=1 ENABLE_BLIS=1` | Bật đủ cả Google Highway + `libhwloc` + `libblis` |
-| `make all ENABLE_HIGHWAY=0 ENABLE_HWLOC=0 ENABLE_BLIS=0` | Build thuần C++17 không phụ thuộc bất kỳ thư viện ngoài nào |
-| `make all NO_OMP=1` | Tắt OpenMP (chạy đơn luồng hoàn toàn) |
-| `make clean` | Xóa toàn bộ file thực thi và thư viện đã biên dịch |
-
----
-
-## 4. Hướng dẫn sử dụng CLI (`nvxk_cli` và `nvxk`)
-
-### A. `nvxk_cli` — CLI hợp nhất v5.0 (Kiểm tra phần cứng, SIMD, Verify & Benchmark)
-
-```powershell
-# 1. Xem thông tin CPU, tập lệnh ISA, topology cache và các backend đang bật
-.\nvxk_cli.exe --info --topology --simd --backends
-
-# 2. Kiểm định độ chính xác số học (GEMM, Dot, GELU, Softmax, LayerNorm vs Scalar) + in log điều phối
-.\nvxk_cli.exe --verify --trace
-
-# 3. Chạy bộ benchmark hợp nhất và xuất ra CSV / JSON
-.\nvxk_cli.exe --benchmark --csv=results\unified_bench.csv --json=results\unified_bench.json
-
-# 4. Ép chạy backend và số luồng cụ thể
-.\nvxk_cli.exe --verify --backend=native --vec-backend=highway --threads=4 --no-pin --trace
-```
-
-*(Trên Linux/macOS, thay `.\nvxk_cli.exe` bằng `./nvxk_cli` và dấu `\` thành `/`.)*
-
-**Hoặc điều khiển nhanh bằng biến môi trường:**
-- PowerShell: `$env:NVXK_BACKEND="native"; $env:NVXK_VEC_BACKEND="highway"; $env:NVXK_THREADS="4"; $env:NVXK_TRACE="1"; .\nvxk_cli.exe --verify`
-- Linux/Bash: `NVXK_BACKEND=native NVXK_VEC_BACKEND=highway NVXK_THREADS=4 NVXK_TRACE=1 ./nvxk_cli --verify`
-
-### B. `nvxk` — CLI đo hiệu năng GEMM chuyên sâu (v2/v3)
-
-```powershell
-# Hiệu chuẩn phần cứng, đo nhiều kích thước và nhiều mức luồng, giải thích lý do Planner chọn kernel
-.\nvxk.exe --calibrate --profile results\hw.cfg --sizes 128,256,512 --threads 1,4 --algorithm auto_asm --explain --csv results\gemm.csv
-
-# Đo ma trận chữ nhật Thin-M (4x1024x1024) ở chế độ Cold-Cache (xả L3 trước mỗi lần đo)
-.\nvxk.exe --shape 4,1024,1024 --threads 1,2,4 --algorithm auto --cold-cache --runs 7
+```text
+NVXK/
+├── include/
+│   ├── nvxk.h                        # Core v3 C++ public API (GEMM, Planner, Workspace, Hardware)
+│   ├── nvxk_c.h                      # Stable C ABI for FFI (Python, Rust, C#)
+│   └── nvxk/                         # Unified v5 C++17 headers (config, dispatcher, simd, topology, blas_backend)
+├── src/
+│   ├── nvxk_api.cpp                  # Public API implementation & generalized BLAS GEMM
+│   ├── nvxk_hw.cpp                   # CPUID/XGETBV detection & hardware calibration
+│   ├── nvxk_planner.cpp              # Adaptive cache blocking (MC/KC/NC) & memory-budget clamping
+│   ├── nvxk_workspace.cpp            # 64-byte aligned reusable scratchpad allocator
+│   ├── nvxk_kernels_avx2.cpp         # AVX2+FMA 6x16 intrinsics, x86-64 inline ASM & Thin-M streaming
+│   ├── nvxk_kernels_scalar.cpp       # Portable scalar reference kernels (naive, ikj, blocked)
+│   ├── core/                         # RuntimeConfig & unified dispatcher
+│   ├── topology/                     # hwloc / OS topology & OpenMP thread pinning
+│   ├── backends/{highway,blis}/      # Google Highway 1.4.0 SIMD & optional BLIS adapters
+│   └── cli/nvxk_cli.cpp              # Unified CLI (--info, --verify, --benchmark)
+├── adapters/core_adapter/            # Workbench-to-Core adapter & validation helpers
+├── diagnostics/cpu/                  # 5-stage ISA verification matrix & real OS telemetry (/proc, Win32)
+├── benchmark/
+│   ├── runner/                       # Async benchmark runner, scaling sweep, Highway SIMD bench, Engine Pulse ring
+│   ├── insights/                     # Automated bottleneck & diagnostic signal analyzer
+│   └── reports/                      # Markdown & CSV report exporters
+├── benchmarks/main.cpp               # Standalone GEMM benchmark CLI (`nvxk`)
+├── ui/
+│   ├── server/                       # Loopback C++17 HTTP/REST server (`http_server.{hpp,cpp}`, `main.cpp`)
+│   └── web/index.html                # Offline Web Performance Engineering Workbench + Knowledge Center
+├── tests/                            # `nvxk_test.cpp`, `unified_integration_test.cpp`, `workbench_test.cpp`
+├── third_party/                      # Vendored Google Highway 1.4.0 & hwloc headers
+├── results/                          # Reference hardware profiles & CSV benchmark datasets
+├── CMakeLists.txt                    # CMake 3.16+ build configuration (Web-only)
+└── makefile                          # Portable GNU Make build configuration
 ```
 
 ---
 
-## 5. Mở giao diện Web UI & Desktop UI
+## 3. Dependencies
 
-### A. Web Workbench UI (Chạy offline qua trình duyệt — Khuyên dùng)
+| Dependency | Requirement | Purpose |
+| :--- | :--- | :--- |
+| **C++17 Compiler** | Required (`g++ >= 9`, `clang++ >= 10`, or `MSVC 2019+`) | Builds Core, Workbench Engine, and HTTP server |
+| **OpenMP** | Recommended (optional via `NO_OMP=1`) | Multi-threaded GEMM execution |
+| **Google Highway 1.4.0** | Vendored in `third_party/highway/` (toggle `ENABLE_HIGHWAY=0/1`) | Dynamic SIMD dispatch for 12 vector/AI kernels |
+| **hwloc** | Optional (`ENABLE_HWLOC=1` / `NVXK_ENABLE_HWLOC=ON`) | NUMA-aware topology & thread pinning (falls back to CPUID/OS) |
+| **BLIS** | Optional (`ENABLE_BLIS=1` / `NVXK_ENABLE_BLIS=ON`) | High-throughput large-matrix BLAS backend |
+| **Web Browser** | Any modern browser (Chrome, Edge, Firefox) | Renders `ui/web/index.html` locally (0 Node.js, 0 CDN) |
 
-1. Chạy lệnh sau trong PowerShell (hoặc Terminal Linux):
-   ```powershell
-   .\nvxk_workbench.exe
-   ```
-2. Trình duyệt sẽ tự mở tại **`http://127.0.0.1:8765/`** (nếu không tự mở, hãy tự gõ địa chỉ này vào trình duyệt).
-3. Các tùy chọn thêm:
-   - Đổi cổng nếu cổng `8765` đang bận: `.\nvxk_workbench.exe --port 8766`
-   - Chạy server không tự mở trình duyệt: `.\nvxk_workbench.exe --no-browser`
-   - Nhấn **`Ctrl + C`** trong terminal để tắt server khi dùng xong.
-4. Trên giao diện Web UI, bấm nút **English / Tiếng Việt** (hoặc phím tắt **`Alt + L`**) ở thanh trên cùng để chuyển đổi ngôn ngữ tức thì. Xem thêm `docs/web/WEB_UI_GUIDE.md`.
+---
 
-### B. Native Desktop UI (Dear ImGui + ImPlot + GLFW + OpenGL 3.3)
+## 4. Build & Installation
 
-Trên Windows (MSYS2 UCRT64), chạy script dựng sẵn (lần đầu cần kết nối mạng để CMake tải `glfw`, `imgui`, `implot`):
+### Linux (Ubuntu / Debian / WSL)
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential cmake libomp-dev
+
+# Build all binaries (nvxk_cli, nvxk, my_app, libnvxk.so, nvxk_workbench)
+make clean && make -j$(nproc) all
+
+# Or build with CMake
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+```
+
+### Windows 10/11 (MSYS2 UCRT64 + PowerShell)
 
 ```powershell
+# In MSYS2 UCRT64 terminal:
+pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-make mingw-w64-ucrt-x86_64-cmake
+
+# In PowerShell at repository root:
 $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;$env:PATH"
-.\scripts\build_desktop_windows.ps1
-.\build_desktop\nvxk_desktop.exe
+mingw32-make clean
+mingw32-make -j4 all
 ```
 
-Xem chi tiết tại `docs/desktop/DESKTOP_UI_GUIDE.md`.
+### Build Flags (`make`)
+
+- `ENABLE_HIGHWAY=0` — Disable Highway (pure C++17 scalar vector fallback)
+- `ENABLE_HWLOC=1` — Link system `libhwloc`
+- `ENABLE_BLIS=1` — Link system `libblis`
+- `NO_OMP=1` — Single-threaded build without OpenMP
 
 ---
 
-## 6. Tích hợp vào dự án C / C++ khác
+## 5. Running the Web Workbench & CLI
 
-### C++17 (Dùng `include/nvxk/unified.hpp`)
+### Web Workbench (`nvxk_workbench`)
+
+```bash
+./nvxk_workbench --port 8765
+# Headless / server-only mode:
+./nvxk_workbench --port 8765 --no-browser
+```
+
+Open `http://127.0.0.1:8765/` in your browser. The server binds strictly to `127.0.0.1` (loopback only).
+
+### CLI Tools (`nvxk_cli` & `nvxk`)
+
+```bash
+# Inspect hardware topology, SIMD target, and verify numerical accuracy
+./nvxk_cli --info --topology --simd --backends
+./nvxk_cli --verify --trace
+
+# Run standalone GEMM benchmark across sizes and thread counts
+./nvxk --calibrate --sizes 128,256,512 --threads 1,4 --algorithm auto_asm --explain --csv results/gemm.csv
+```
+
+---
+
+## 6. API Reference (C/C++ & REST)
+
+### C++17 Integration (`include/nvxk/unified.hpp`)
 
 ```cpp
 #include <nvxk/unified.hpp>
@@ -215,50 +161,71 @@ Xem chi tiết tại `docs/desktop/DESKTOP_UI_GUIDE.md`.
 
 int main() {
     nvxk::apply_env_overrides();
-    const auto& topo = nvxk::topology::cached_topology();
-    const auto simd  = nvxk::simd::query_info();
-
-    // Tích vô hướng (dot product) tự động chọn SIMD tốt nhất qua Google Highway
-    std::vector<float> x(4096, 1.0f), y(4096, 2.0f);
-    float d = nvxk::simd::dot(x.data(), y.data(), x.size());
-
-    // Nhân ma trận C = A * B qua bộ điều phối thống nhất NVXK
-    const size_t M = 256, K = 256, N = 256;
-    std::vector<float> A(M * K, 0.5f), B(K * N, 0.25f), C(M * N, 0.0f);
-    auto decision = nvxk::dispatch::gemm(A.data(), B.data(), C.data(), M, K, N);
-
-    (void)topo;
-    (void)simd;
-    return (d > 0.0f && decision.threads >= 1) ? 0 : 1;
+    std::vector<float> A(256 * 256, 0.5f), B(256 * 256, 0.25f), C(256 * 256, 0.0f);
+    auto decision = nvxk::dispatch::gemm(A.data(), B.data(), C.data(), 256, 256, 256);
+    float norm = nvxk::simd::l2_norm(C.data(), C.size());
+    return (decision.threads >= 1 && norm > 0.0f) ? 0 : 1;
 }
 ```
 
-### C / FFI (Python, Rust, C#, v.v.)
-Include `include/nvxk_c.h` và liên kết với `nvxk.dll` (Windows) hoặc `libnvxk.so` (Linux) — không làm rò rỉ bất kỳ symbol nào của thư viện bên thứ ba.
+### Web Workbench REST API (`ui/server/http_server.cpp`)
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/state` | Full diagnostics (5-stage ISA matrix, hardware profile), runtime config, backends, benchmark history, and insights |
+| `GET` | `/api/v5/ecosystem` | Unified v5 topology (`hwloc`/CPUID), Google Highway active target & lane widths, BLIS status, policy |
+| `GET` | `/api/telemetry` | Live OS CPU/per-core utilization, process RSS/Peak RSS, and `EnginePulseSample` (auto-pauses in Measurement Mode) |
+| `GET` | `/api/pulse/history` | Ring buffer of up to 120 real `EnginePulseSample` telemetry frames |
+| `POST` | `/api/calibrate` | Runs hardware Roofline calibration (`peak_gflops_1t`, `mem_bandwidth_gbs`, `omp_fork_overhead_us`) |
+| `POST` | `/api/plan` | Queries `XK_plan_gemm` for kernel selection, `MC×KC×NC` tiles, workspace bytes, and arithmetic intensity |
+| `POST` | `/api/benchmark/start` | Starts async GEMM benchmark; supports optional `"thread_counts": [1,2,4]` for multi-thread scaling sweeps |
+| `POST` | `/api/benchmark/cancel` | Cancels active benchmark session cleanly |
+| `POST` | `/api/benchmark/clear` | Clears in-memory benchmark history |
+| `POST` | `/api/simd/benchmark` | Runs live Google Highway SIMD vs Scalar benchmark across 12 vector/AI kernels with accuracy checks |
+| `GET` | `/api/simd/results` | Returns latest Highway SIMD benchmark results and active target info |
+| `POST` | `/api/matrix_lab/run` | Executes interactive GEMM / Vector Add with optional custom A/B matrices and `f64` validation |
+| `POST` | `/api/matrix_lab/blas` | Executes generalized BLAS GEMM (`Row/ColMajor`, `TransA/B`, `alpha`, `beta`) |
+| `POST` | `/api/reliability/run` | Runs 7-shape edge-case numerical validation suite (`1×1×1` through `128×128×128`) |
+| `GET`/`POST` | `/api/config` | Reads or updates live `nvxk::RuntimeConfig` (`gemm_backend`, `vector_backend`, `max_threads`, `memory_budget_mb`, affinity, trace) |
+| `GET`/`POST` | `/api/logs`, `/api/logs/clear` | Retrieves or clears structured engine event logs |
+| `GET` | `/api/results/files` | Lists `.csv` files available in `results/` for import |
+| `POST` | `/api/benchmark/import_csv` | Imports a validated CSV file from `results/` (rejects path traversal) |
+| `GET` | `/api/report/markdown`, `/api/report/csv` | Exports full engineering report in Markdown or CSV |
 
 ---
 
-## 7. Phát triển thêm Backend mới
+## 7. Testing & Verification
 
-1. Thêm phần tử mới vào `nvxk::BackendKind` trong `include/nvxk/config.hpp`.
-2. Tạo thư mục cài đặt tách biệt trong `src/backends/<tên_backend>/` (tuyệt đối không `#include` thư viện bên thứ ba trong `include/`).
-3. Đăng ký luật điều phối và đường fallback an toàn trong `src/core/nvxk_dispatcher.cpp`.
-4. Bổ sung test đối chiếu sai số với `BackendKind::Scalar` trong `tests/unified_integration_test.cpp`.
+```bash
+# Run all 3 C++ test suites (Core v3, Unified v5, Workbench & REST API)
+make test
+
+# Run CLI numerical cross-verification
+./nvxk_cli --verify
+
+# Run AddressSanitizer + UndefinedBehaviorSanitizer checks (Linux)
+make test-san
+```
 
 ---
 
-## 8. Tài liệu chi tiết, Kiểm định & Trạng thái tính năng
+## 8. Benchmarking & Overhead Control
 
-### Hệ thống tài liệu trong `docs/`
-- **Bắt đầu & Cài đặt**: `docs/INSTALLATION.md`, `docs/installation/INSTALLATION_GUIDE.md`, `docs/BUILD_GUIDE.md`, `docs/BUILD_MATRIX.md`, `docs/user-manual/COMPLETE_USER_MANUAL.md`
-- **Kiến trúc & API**: `docs/ARCHITECTURE.md`, `docs/api/API_REFERENCE.md`, `docs/cli/CLI_COMMAND_REFERENCE.md`, `docs/INTEGRATION.md`
-- **Giao diện & Kiểm thử**: `docs/web/WEB_UI_GUIDE.md`, `docs/desktop/DESKTOP_UI_GUIDE.md`, `docs/testing/TESTING_AND_BENCHMARK_GUIDE.md`, `docs/troubleshooting/TROUBLESHOOTING_MASTER_DB.md`
-- **Báo cáo & Kiểm toán**: `docs/PERFORMANCE_REPORT.md`, `docs/QA_REPORT.md`, `docs/NVXK_KHKT_Research_Paper.md`, `docs/audit/`
-- **Giấy phép & SBOM**: `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/`, `sbom.spdx.json`
+- **Measurement Mode (`measurement_mode: true`)**: Automatically pauses `/api/telemetry` OS sampling on the server while a benchmark worker is active so monitoring never perturbs latency or GFLOPS.
+- **Adaptive Polling & Event-Driven Canvas 2D**: The Web UI uses a single adaptive architecture optimized for both Intel Core i3 and i7 — redrawing Canvas 2D only on new real data (no 60fps idle loop), pausing when the browser tab is hidden, and scaling poll intervals (`800–2000 ms`) based on measured RTT.
+- **Cold-Cache vs Warm-Cache**: Enable `cold_cache` to flush an L3-sized buffer strictly outside the timed region before every sample.
 
-### Phân biệt rõ trạng thái tính năng (Trung thực kỹ thuật)
-- **Đã triển khai & kiểm chứng trên Linux GCC 12.2.0 (`nvxk-test`, `nvxk-unified-test`, `workbench-test`, `nvxk_cli --verify`)**: Core v3 BLAS GEMM (`Row/ColMajor`, `NoTrans/Trans`, `alpha/beta`), Highway v5 SIMD, Adaptive Planner có giới hạn `memory_budget_bytes`, `calibrate_blis_crossover()`, Web Workbench (`127.0.0.1:8765`), và các bản vá an toàn bộ nhớ/API.
-- **Đang chờ kiểm chứng trực tiếp trên phần cứng đích / cấu hình mở rộng**:
-  - Chạy thực nghiệm đầy đủ trên Windows MSYS2 UCRT64 (Intel Core i7-7700) với `NVXK_ENABLE_HWLOC=1`, `NVXK_ENABLE_BLIS=1`, `nvxk.dll` và `nvxk_desktop.exe`.
-  - Cấp phát bộ nhớ đa-NUMA (`hwloc_alloc_membind` đã được cài đặt trong `nvxk_topology.cpp` nhưng hiện mới kiểm chứng trên hệ thống 1 NUMA node).
-  - Tự động hiệu chỉnh ngưỡng chuyển giao `BLIS` theo từng phần cứng trong `calibrate_blis_crossover()` cần chạy đo thực tế khi liên kết `libblis`.
+---
+
+## 9. Troubleshooting
+
+- **Port `8765` already in use**: Launch with `./nvxk_workbench --port 8766`.
+- **HTTP `409 Conflict` when starting calibration/benchmark/SIMD**: Only one compute job can run at a time to protect measurement integrity; wait for completion or call `POST /api/benchmark/cancel`.
+- **Per-core CPU bars unavailable on Windows**: Win32 `GetSystemTimes` reports aggregate CPU utilization; the UI truthfully falls back to aggregate CPU % without fabricating per-core values.
+- **Hardware PMU counters marked unavailable**: Reading hardware MSRs (`perf_event` / Intel PCM) requires elevated OS privileges and is truthfully reported as disabled.
+
+---
+
+## 10. License
+
+See `LICENSE` and `THIRD_PARTY_NOTICES.md` (along with `licenses/` for Google Highway, hwloc, and BLIS).

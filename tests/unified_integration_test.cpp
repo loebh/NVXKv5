@@ -1,3 +1,4 @@
+#include <cassert>
 #include <nvxk/unified.hpp>
 
 #include <cmath>
@@ -237,6 +238,87 @@ int main() {
         std::cerr << "[FAIL] Total failures: " << g_failures << "\n";
         return 1;
     }
+    
+    // Regression 4 (MED-12): LayerNormF32 with constant input and eps=0 must be finite 0 (no NaN)
+    {
+        std::vector<float> x(256, 5.0f), y(256, -1.0f);
+        nvxk::simd::layernorm(x.data(), y.data(), x.size(), 0.0f, nullptr, nullptr, nvxk::BackendKind::Auto);
+        for (float v : y) {
+            assert(std::isfinite(v) && std::fabs(v) < 1e-6f);
+        }
+    }
+
+    // Regression 5 (W3.3): Zero-Pack Thin-N (128x128x4) matches scalar reference with 0 workspace
+    {
+        const size_t M = 128, K = 128, N = 4;
+        std::vector<float> A(M * K), B(K * N), C(M * N, 0.0f), Cref(M * N, 0.0f);
+        for (size_t i = 0; i < A.size(); ++i) A[i] = static_cast<float>((i % 17) - 8) * 0.125f;
+        for (size_t i = 0; i < B.size(); ++i) B[i] = static_cast<float>((i % 13) - 6) * 0.125f;
+        XK_WorkloadDesc wd(M, K, N, sizeof(float));
+        XK_ExecutionPlan plan = XK_gemm_ex(A.data(), B.data(), C.data(), wd);
+        assert(plan.required_workspace_bytes == 0);
+        XK_gemm_ikj(A.data(), B.data(), Cref.data(), M, K, N);
+        for (size_t i = 0; i < C.size(); ++i) {
+            assert(std::fabs(C[i] - Cref[i]) < 1e-3f);
+        }
+    }
+
+    // Regression 6 (ALG-01): Softmax with all -Inf or +Inf must never produce NaN
+    {
+        std::vector<float> neg_inf(64, -std::numeric_limits<float>::infinity());
+        std::vector<float> y(64, -1.0f);
+        nvxk::simd::softmax(neg_inf.data(), y.data(), neg_inf.size(), nvxk::BackendKind::Auto);
+        for (float v : y) {
+            assert(std::isfinite(v) && v == 0.0f);
+        }
+        std::vector<float> pos_inf(8, 0.0f);
+        pos_inf[1] = std::numeric_limits<float>::infinity();
+        pos_inf[5] = std::numeric_limits<float>::infinity();
+        std::vector<float> y2(8, -1.0f);
+        nvxk::simd::softmax(pos_inf.data(), y2.data(), pos_inf.size(), nvxk::BackendKind::Auto);
+        for (size_t i = 0; i < y2.size(); ++i) {
+            assert(std::isfinite(y2[i]));
+            const float exp_v = (i == 1 || i == 5) ? 0.5f : 0.0f;
+            assert(std::fabs(y2[i] - exp_v) < 1e-6f);
+        }
+    }
+
+    // Regression 7 (ALG-02): LayerNorm with large amplitudes (>1e19f) must remain finite
+    {
+        std::vector<float> big(64);
+        for (size_t i = 0; i < big.size(); ++i) big[i] = (i % 2 == 0) ? 1e20f : -1e20f;
+        std::vector<float> y(64, 0.0f);
+        nvxk::simd::layernorm(big.data(), y.data(), big.size(), 1e-5f, nullptr, nullptr, nvxk::BackendKind::Auto);
+        for (size_t i = 0; i < y.size(); ++i) {
+            assert(std::isfinite(y[i]));
+            const float expected = (i % 2 == 0) ? 1.0f : -1.0f;
+            assert(std::fabs(y[i] - expected) < 1e-3f);
+        }
+    }
+
+    // Regression 8 (CPP-02 + PERF-02 + ALG-03): FP64 prefer_asm_kernel toggle & edge maskload/maskstore
+    {
+        const size_t M = 19, K = 25, N = 15;
+        std::vector<double> A(M * K), B(K * N), C_intr(M * N, 0.0), C_asm(M * N, 0.0), C_ref(M * N, 0.0);
+        for (size_t i = 0; i < A.size(); ++i) A[i] = static_cast<double>((i % 11) - 5) * 0.25;
+        for (size_t i = 0; i < B.size(); ++i) B[i] = static_cast<double>((i % 7) - 3) * 0.25;
+        XK_gemm_ikj(A.data(), B.data(), C_ref.data(), M, K, N);
+
+        XK_WorkloadDesc wd(M, K, N, sizeof(double));
+        wd.mode = XK_ExecMode::Manual; wd.manual_threads = 1;
+        wd.prefer_asm_kernel = false;
+        XK_gemm_f64_ex(A.data(), B.data(), C_intr.data(), wd);
+        wd.prefer_asm_kernel = true;
+        XK_gemm_f64_ex(A.data(), B.data(), C_asm.data(), wd);
+
+        for (size_t i = 0; i < M * N; ++i) {
+            assert(std::fabs(C_intr[i] - C_ref[i]) < 1e-10);
+            assert(std::fabs(C_asm[i] - C_ref[i]) < 1e-10);
+        }
+        // Version unification check (strict v5.0.0)
+        assert(std::string(XK_version_string()) == "5.0.0");
+    }
+
     std::cout << "[PASS] All NVXK v5.0.0 Unified Computing Engine integration & numerical tests succeeded.\n";
     return 0;
 }

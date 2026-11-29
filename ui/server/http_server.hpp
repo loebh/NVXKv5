@@ -3,8 +3,14 @@
 
 #include "../../benchmark/runner/workbench_engine.hpp"
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <functional>
+#include <mutex>
+#include <queue>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace nvxk_wb {
 
@@ -15,8 +21,11 @@ public:
                         std::string results_dir);
     ~WorkbenchHttpServer();
 
-    bool start(uint16_t port, std::string& out_error);
+    bool start(uint16_t port, std::string& out_error,
+               const std::function<void(uint16_t)>& on_ready = nullptr);
     void stop();
+    // Async-signal-safe stop trigger (lock-free atomic store only)
+    void request_stop() noexcept { running_.store(false, std::memory_order_relaxed); }
     uint16_t bound_port() const { return port_; }
     bool is_running() const { return running_.load(); }
 
@@ -29,6 +38,8 @@ public:
 
 private:
     void serve_client(intptr_t client_sock);
+    void client_worker_loop();
+    void stop_workers();
 
     WorkbenchEngine& engine_;
     std::string ui_root_dir_;
@@ -36,6 +47,13 @@ private:
     intptr_t listen_sock_ = -1;
     uint16_t port_ = 0;
     std::atomic<bool> running_{false};
+
+    // Bounded worker thread pool (replaces unsafe .detach() threads)
+    std::mutex queue_mutex_;
+    std::condition_variable queue_cv_;
+    std::queue<intptr_t> client_queue_;
+    bool workers_stopping_ = false;
+    std::vector<std::thread> workers_;
 };
 
 }  // namespace nvxk_wb

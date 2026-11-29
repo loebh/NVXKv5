@@ -8,7 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 # ============================================================================
-# Unified Subsystem & Build Options (NVXK Core always enabled)
+# Unified Subsystem & Build Options (NVXK Core always enabled — Web-Only UI)
 # ============================================================================
 option(NVXK_ENABLE_HIGHWAY "Enable Google Highway portable runtime-dispatched SIMD subsystem" ON)
 option(NVXK_ENABLE_BLIS "Enable BLIS high-performance matrix subsystem (requires libblis)" OFF)
@@ -17,8 +17,7 @@ option(NVXK_ENABLE_OPENMP "Enable OpenMP multi-threading" ON)
 option(NVXK_ENABLE_TESTS "Build unit, numerical, and cross-backend tests" ON)
 option(NVXK_ENABLE_BENCHMARKS "Build CLI & benchmark executables" ON)
 option(NVXK_BUILD_SHARED "Build shared C ABI library (libnvxk)" ON)
-option(NVXK_BUILD_WORKBENCH "Build NVXK Engineering Workbench Server & Engine" ON)
-option(NVXK_BUILD_DESKTOP_IMGUI "Build native Dear ImGui + ImPlot + GLFW Desktop App" OFF)
+option(NVXK_BUILD_WORKBENCH "Build NVXK Web Performance Engineering Workbench Server & Engine" ON)
 option(NVXK_FORCE_SCALAR_FALLBACK "Force portable scalar fallback (disable AVX2 dispatch)" OFF)
 option(NVXK_PORTABLE_BINARY "Avoid host-specific -march=native so binaries run on older CPUs" ON)
 option(NVXK_USE_OPENBLAS "Enable optional OpenBLAS comparison baseline" OFF)
@@ -40,6 +39,9 @@ if(MSVC)
 else()
     set(NVXK_OPT_FLAGS -O3 -Wall -Wextra)
     set(NVXK_TEST_FLAGS -O2 -Wall -Wextra)
+    if(NOT NVXK_PORTABLE_BINARY)
+        list(APPEND NVXK_OPT_FLAGS -march=native)
+    endif()
     if(NVXK_WARNINGS_AS_ERRORS)
         list(APPEND NVXK_OPT_FLAGS -Werror)
     endif()
@@ -66,13 +68,19 @@ set(NVXK_SUBSYSTEM_DEFS "")
 set(NVXK_SUBSYSTEM_INCS "")
 
 if(NVXK_ENABLE_HIGHWAY)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/highway/CMakeLists.txt")
-        set(HWY_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
-        set(HWY_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
-        set(HWY_ENABLE_CONTRIB OFF CACHE BOOL "" FORCE)
-        add_subdirectory(third_party/highway EXCLUDE_FROM_ALL)
-        list(APPEND NVXK_SUBSYSTEM_LIBS hwy)
-        list(APPEND NVXK_SUBSYSTEM_DEFS NVXK_ENABLE_HIGHWAY=1)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/highway/hwy/targets.cc")
+        add_library(nvxk_hwy STATIC
+            third_party/highway/hwy/targets.cc
+            third_party/highway/hwy/aligned_allocator.cc
+            third_party/highway/hwy/per_target.cc
+            third_party/highway/hwy/print.cc
+            third_party/highway/hwy/abort.cc
+        )
+        target_include_directories(nvxk_hwy PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/highway")
+        target_compile_definitions(nvxk_hwy PUBLIC HWY_STATIC_DEFINE)
+        target_compile_options(nvxk_hwy PRIVATE ${NVXK_OPT_FLAGS})
+        list(APPEND NVXK_SUBSYSTEM_LIBS nvxk_hwy)
+        list(APPEND NVXK_SUBSYSTEM_DEFS NVXK_ENABLE_HIGHWAY=1 HWY_STATIC_DEFINE)
         list(APPEND NVXK_SUBSYSTEM_INCS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/highway")
     else()
         find_package(hwy QUIET)
@@ -126,9 +134,9 @@ add_library(nvxk_core STATIC ${NVXK_CORE_SRCS})
 target_include_directories(nvxk_core
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
         $<INSTALL_INTERFACE:include>
     PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${NVXK_SUBSYSTEM_INCS}
 )
 target_compile_options(nvxk_core PRIVATE ${NVXK_OPT_FLAGS})
@@ -149,7 +157,7 @@ endif()
 
 if(NVXK_BUILD_SHARED)
     add_library(nvxk_shared SHARED ${NVXK_CORE_SRCS})
-    set_target_properties(nvxk_shared PROPERTIES OUTPUT_NAME nvxk)
+    set_target_properties(nvxk_shared PROPERTIES OUTPUT_NAME nvxk CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
     target_include_directories(nvxk_shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${NVXK_SUBSYSTEM_INCS})
     target_compile_options(nvxk_shared PRIVATE ${NVXK_OPT_FLAGS})
     target_compile_definitions(nvxk_shared PRIVATE NVXK_BUILDING_DLL ${NVXK_SUBSYSTEM_DEFS})
@@ -160,10 +168,14 @@ if(NVXK_BUILD_SHARED)
     if(NVXK_FORCE_SCALAR_FALLBACK)
         target_compile_definitions(nvxk_shared PUBLIC XK_FORCE_SCALAR_FALLBACK)
     endif()
+    if(NVXK_USE_OPENBLAS)
+        target_compile_definitions(nvxk_shared PUBLIC NVXK_USE_OPENBLAS)
+        target_link_libraries(nvxk_shared PUBLIC ${BLAS_LIBRARIES})
+    endif()
 endif()
 
 # ============================================================================
-# Layer 4 & 5: CLI, Benchmarks, Tests, Workbench & Desktop UI
+# Layer 4 & 5: CLI, Benchmarks, Tests & Web Performance Workbench
 # ============================================================================
 if(NVXK_ENABLE_BENCHMARKS)
     add_executable(nvxk benchmarks/main.cpp)
@@ -212,42 +224,10 @@ if(NVXK_BUILD_WORKBENCH)
     target_compile_options(nvxk_workbench PRIVATE ${NVXK_OPT_FLAGS})
     target_link_libraries(nvxk_workbench PRIVATE nvxk_workbench_engine)
 
-    if(NVXK_ENABLE_TESTS)
+  if(NVXK_ENABLE_TESTS)
         add_executable(workbench-test tests/workbench_test.cpp)
         target_compile_options(workbench-test PRIVATE ${NVXK_TEST_FLAGS})
         target_link_libraries(workbench-test PRIVATE nvxk_workbench_engine)
-        add_test(NAME nvxk_workbench_tests COMMAND workbench-test)
-    endif()
-endif()
-
-if(NVXK_BUILD_DESKTOP_IMGUI AND NVXK_BUILD_WORKBENCH)
-    include(FetchContent)
-    find_package(OpenGL REQUIRED)
-    set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-    set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-    set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    FetchContent_Declare(glfw GIT_REPOSITORY https://github.com/glfw/glfw.git GIT_TAG 3.4)
-    FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git GIT_TAG docking)
-    FetchContent_Declare(implot GIT_REPOSITORY https://github.com/epezent/implot.git GIT_TAG v0.16)
-    FetchContent_MakeAvailable(glfw imgui implot)
-
-    add_library(imgui_implot STATIC
-        ${imgui_SOURCE_DIR}/imgui.cpp
-        ${imgui_SOURCE_DIR}/imgui_draw.cpp
-        ${imgui_SOURCE_DIR}/imgui_tables.cpp
-        ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-        ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
-        ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
-        ${implot_SOURCE_DIR}/implot.cpp
-        ${implot_SOURCE_DIR}/implot_items.cpp
-    )
-    target_include_directories(imgui_implot PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${implot_SOURCE_DIR})
-    target_link_libraries(imgui_implot PUBLIC glfw OpenGL::GL)
-
-    add_executable(nvxk_desktop ui/imgui/main_imgui.cpp ui/imgui/theme.cpp ui/imgui/workbench_app.cpp)
-    target_compile_options(nvxk_desktop PRIVATE ${NVXK_OPT_FLAGS})
-    target_link_libraries(nvxk_desktop PRIVATE nvxk_workbench_engine imgui_implot)
-    if(WIN32)
-        target_link_libraries(nvxk_desktop PRIVATE opengl32 gdi32)
+        add_test(NAME nvxk_workbench_tests COMMAND workbench-test WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
 endif()

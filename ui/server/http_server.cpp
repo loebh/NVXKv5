@@ -5,15 +5,20 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cerrno>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <thread>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #define NATIVE_SOCK(s) static_cast<SOCKET>(s)
@@ -21,13 +26,63 @@
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #define NATIVE_SOCK(s) static_cast<int>(s)
 #define CLOSE_SOCK(s) close(static_cast<int>(s))
 #endif
 
 namespace nvxk_wb {
+
+namespace {
+constexpr size_t kMaxBudgetKiB = 16ULL * 1024ULL * 1024ULL;  // 16 GiB cap against size_t overflow
+constexpr size_t kMaxBudgetMiB = 16ULL * 1024ULL;            // 16 GiB cap
+
+inline size_t clamp_budget_kb_to_bytes(double kb) {
+    if (kb <= 0.0) return 0;
+    const double clamped = std::min(kb, static_cast<double>(kMaxBudgetKiB));
+    return static_cast<size_t>(clamped) * 1024ULL;
+}
+
+inline size_t clamp_budget_mb_to_bytes(double mb) {
+    if (mb <= 0.0) return 0;
+    const double clamped = std::min(mb, static_cast<double>(kMaxBudgetMiB));
+    return static_cast<size_t>(clamped) * 1024ULL * 1024ULL;
+}
+
+inline std::string extract_header_value(const std::string& lower_hdrs, const std::string& key_colon) {
+    size_t pos = 0;
+    while ((pos = lower_hdrs.find(key_colon, pos)) != std::string::npos) {
+        if (pos == 0 || lower_hdrs[pos - 1] == '\n') {
+            size_t vstart = pos + key_colon.size();
+            while (vstart < lower_hdrs.size() && (lower_hdrs[vstart] == ' ' || lower_hdrs[vstart] == '\t')) ++vstart;
+            size_t vend = lower_hdrs.find("\r\n", vstart);
+            if (vend == std::string::npos) vend = lower_hdrs.size();
+            return lower_hdrs.substr(vstart, vend - vstart);
+        }
+        pos += key_colon.size();
+    }
+    return {};
+}
+
+inline bool is_allowed_local_host(const std::string& host) {
+    if (host.empty()) return true;
+    const size_t colon = host.rfind(':');
+    const std::string h = (colon != std::string::npos && host.find(']') == std::string::npos)
+                              ? host.substr(0, colon) : host;
+    return h == "127.0.0.1" || h == "localhost" || h == "[::1]";
+}
+
+inline bool is_allowed_local_origin(const std::string& origin) {
+    if (origin.empty()) return true;
+    return origin.rfind("http://127.0.0.1", 0) == 0 ||
+           origin.rfind("http://localhost", 0) == 0 ||
+           origin.rfind("http://[::1]", 0) == 0;
+}
+}  // namespace
+
 
 namespace {
 
@@ -38,92 +93,216 @@ std::string fmt_num(double v) {
     return oss.str();
 }
 
-// Minimal defensive JSON field extractors for flat request objects
-std::string json_get_string(const std::string& body, const std::string& key, const std::string& def = "") {
-    const std::string pat = "\"" + key + "\"";
-    size_t pos = body.find(pat);
-    if (pos == std::string::npos) return def;
-    pos = body.find(':', pos + pat.size());
-    if (pos == std::string::npos) return def;
-    pos = body.find('"', pos + 1);
-    if (pos == std::string::npos) return def;
-    std::string out;
-    for (size_t i = pos + 1; i < body.size(); ++i) {
-        if (body[i] == '\\' && i + 1 < body.size()) {
-            out.push_back(body[++i]);
-        } else if (body[i] == '"') {
-            return out;
-        } else {
-            out.push_back(body[i]);
+// RFC 8259 compliant lightweight recursive-descent JSON parser (fixes CRIT-01)
+struct JsonValue {
+    enum class Type { Null, Bool, Number, String, Array, Object };
+    Type type = Type::Null;
+    bool bool_val = false;
+    double num_val = 0.0;
+    std::string str_val;
+    std::vector<JsonValue> arr_val;
+    std::map<std::string, JsonValue> obj_val;
+};
+
+class JsonParser {
+public:
+    explicit JsonParser(const std::string& src) : s_(src), pos_(0) {}
+
+    bool parse(JsonValue& out) {
+        skip_ws();
+        if (!parse_value(out, 0)) return false;
+        return true;
+    }
+
+private:
+    const std::string& s_;
+    size_t pos_;
+
+    void skip_ws() {
+        while (pos_ < s_.size() &&
+               (s_[pos_] == ' ' || s_[pos_] == '\t' || s_[pos_] == '\r' || s_[pos_] == '\n')) {
+            ++pos_;
         }
     }
-    return def;
+
+    bool parse_value(JsonValue& out, int depth) {
+        if (depth > 32) return false;
+        skip_ws();
+        if (pos_ >= s_.size()) return false;
+        const char c = s_[pos_];
+        if (c == '{') return parse_object(out, depth + 1);
+        if (c == '[') return parse_array(out, depth + 1);
+        if (c == '"') {
+            out.type = JsonValue::Type::String;
+            return parse_string(out.str_val);
+        }
+        if (c == 't' && s_.compare(pos_, 4, "true") == 0) {
+            pos_ += 4;
+            out.type = JsonValue::Type::Bool;
+            out.bool_val = true;
+            return true;
+        }
+        if (c == 'f' && s_.compare(pos_, 5, "false") == 0) {
+            pos_ += 5;
+            out.type = JsonValue::Type::Bool;
+            out.bool_val = false;
+            return true;
+        }
+        if (c == 'n' && s_.compare(pos_, 4, "null") == 0) {
+            pos_ += 4;
+            out.type = JsonValue::Type::Null;
+            return true;
+        }
+        if (c == '-' || (c >= '0' && c <= '9')) {
+            char* endp = nullptr;
+            const double v = std::strtod(s_.c_str() + pos_, &endp);
+            if (endp == s_.c_str() + pos_ || !std::isfinite(v)) return false;
+            pos_ = static_cast<size_t>(endp - s_.c_str());
+            out.type = JsonValue::Type::Number;
+            out.num_val = v;
+            return true;
+        }
+        return false;
+    }
+
+    bool parse_string(std::string& out) {
+        if (pos_ >= s_.size() || s_[pos_] != '"') return false;
+        ++pos_;
+        out.clear();
+        while (pos_ < s_.size()) {
+            const char c = s_[pos_++];
+            if (c == '"') return true;
+            if (c == '\\') {
+                if (pos_ >= s_.size()) return false;
+                const char esc = s_[pos_++];
+                switch (esc) {
+                    case '"': out.push_back('"'); break;
+                    case '\\': out.push_back('\\'); break;
+                    case '/': out.push_back('/'); break;
+                    case 'b': out.push_back('\b'); break;
+                    case 'f': out.push_back('\f'); break;
+                    case 'n': out.push_back('\n'); break;
+                    case 'r': out.push_back('\r'); break;
+                    case 't': out.push_back('\t'); break;
+                    case 'u': {
+                        if (pos_ + 4 > s_.size()) return false;
+                        unsigned code = 0;
+                        for (int k = 0; k < 4; ++k) {
+                            char h = s_[pos_++];
+                            code <<= 4;
+                            if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
+                            else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
+                            else return false;
+                        }
+                        if (code < 0x80) out.push_back(static_cast<char>(code));
+                        else out.push_back('?');
+                        break;
+                    }
+                    default: out.push_back(esc); break;
+                }
+            } else {
+                out.push_back(c);
+            }
+        }
+        return false;
+    }
+
+    bool parse_array(JsonValue& out, int depth) {
+        if (s_[pos_] != '[') return false;
+        ++pos_;
+        out.type = JsonValue::Type::Array;
+        skip_ws();
+        if (pos_ < s_.size() && s_[pos_] == ']') { ++pos_; return true; }
+        while (pos_ < s_.size()) {
+            JsonValue elem;
+            if (!parse_value(elem, depth)) return false;
+            out.arr_val.push_back(std::move(elem));
+            skip_ws();
+            if (pos_ < s_.size() && s_[pos_] == ',') { ++pos_; continue; }
+            if (pos_ < s_.size() && s_[pos_] == ']') { ++pos_; return true; }
+            return false;
+        }
+        return false;
+    }
+
+    bool parse_object(JsonValue& out, int depth) {
+        if (s_[pos_] != '{') return false;
+        ++pos_;
+        out.type = JsonValue::Type::Object;
+        skip_ws();
+        if (pos_ < s_.size() && s_[pos_] == '}') { ++pos_; return true; }
+        while (pos_ < s_.size()) {
+            skip_ws();
+            std::string key;
+            if (!parse_string(key)) return false;
+            skip_ws();
+            if (pos_ >= s_.size() || s_[pos_] != ':') return false;
+            ++pos_;
+            JsonValue val;
+            if (!parse_value(val, depth)) return false;
+            out.obj_val[std::move(key)] = std::move(val);
+            skip_ws();
+            if (pos_ < s_.size() && s_[pos_] == ',') { ++pos_; continue; }
+            if (pos_ < s_.size() && s_[pos_] == '}') { ++pos_; return true; }
+            return false;
+        }
+        return false;
+    }
+};
+
+const JsonValue* json_find_field(const JsonValue& root, const std::string& key) {
+    if (root.type != JsonValue::Type::Object) return nullptr;
+    auto it = root.obj_val.find(key);
+    return (it != root.obj_val.end()) ? &it->second : nullptr;
 }
 
-double json_get_number(const std::string& body, const std::string& key, double def = 0.0) {
-    const std::string pat = "\"" + key + "\"";
-    size_t pos = body.find(pat);
-    if (pos == std::string::npos) return def;
-    pos = body.find(':', pos + pat.size());
-    if (pos == std::string::npos) return def;
-    ++pos;
-    while (pos < body.size() && std::isspace(static_cast<unsigned char>(body[pos]))) ++pos;
-    char* endp = nullptr;
-    const double val = std::strtod(body.c_str() + pos, &endp);
-    if (endp == body.c_str() + pos || !std::isfinite(val)) return def;
-    return val;
+JsonValue parse_json_root(const std::string& body) {
+    JsonValue root;
+    JsonParser parser(body);
+    if (!parser.parse(root) || root.type != JsonValue::Type::Object) {
+        root.type = JsonValue::Type::Object;
+        root.obj_val.clear();
+    }
+    return root;
 }
 
-bool json_get_bool(const std::string& body, const std::string& key, bool def = false) {
-    const std::string pat = "\"" + key + "\"";
-    size_t pos = body.find(pat);
-    if (pos == std::string::npos) return def;
-    pos = body.find(':', pos + pat.size());
-    if (pos == std::string::npos) return def;
-    ++pos;
-    while (pos < body.size() && std::isspace(static_cast<unsigned char>(body[pos]))) ++pos;
-    if (body.compare(pos, 4, "true") == 0) return true;
-    if (body.compare(pos, 5, "false") == 0) return false;
-    return def;
+std::string json_get_string(const JsonValue& root, const std::string& key, const std::string& def = "") {
+    const JsonValue* v = json_find_field(root, key);
+    if (!v || v->type != JsonValue::Type::String) return def;
+    return v->str_val;
 }
 
-std::vector<std::string> json_get_string_array(const std::string& body, const std::string& key) {
+double json_get_number(const JsonValue& root, const std::string& key, double def = 0.0) {
+    const JsonValue* v = json_find_field(root, key);
+    if (!v || v->type != JsonValue::Type::Number || !std::isfinite(v->num_val)) return def;
+    return v->num_val;
+}
+
+bool json_get_bool(const JsonValue& root, const std::string& key, bool def = false) {
+    const JsonValue* v = json_find_field(root, key);
+    if (!v || v->type != JsonValue::Type::Bool) return def;
+    return v->bool_val;
+}
+
+std::vector<std::string> json_get_string_array(const JsonValue& root, const std::string& key) {
     std::vector<std::string> res;
-    const std::string pat = "\"" + key + "\"";
-    size_t pos = body.find(pat);
-    if (pos == std::string::npos) return res;
-    pos = body.find('[', pos + pat.size());
-    if (pos == std::string::npos) return res;
-    size_t end = body.find(']', pos + 1);
-    if (end == std::string::npos) return res;
-    size_t i = pos + 1;
-    while (i < end) {
-        size_t q1 = body.find('"', i);
-        if (q1 == std::string::npos || q1 >= end) break;
-        size_t q2 = body.find('"', q1 + 1);
-        if (q2 == std::string::npos || q2 >= end) break;
-        res.push_back(body.substr(q1 + 1, q2 - q1 - 1));
-        i = q2 + 1;
+    const JsonValue* v = json_find_field(root, key);
+    if (!v || v->type != JsonValue::Type::Array) return res;
+    for (const auto& elem : v->arr_val) {
+        if (elem.type == JsonValue::Type::String) res.push_back(elem.str_val);
     }
     return res;
 }
 
-std::vector<double> json_get_number_array(const std::string& body, const std::string& key) {
+std::vector<double> json_get_number_array(const JsonValue& root, const std::string& key) {
     std::vector<double> res;
-    const std::string pat = "\"" + key + "\"";
-    size_t pos = body.find(pat);
-    if (pos == std::string::npos) return res;
-    pos = body.find('[', pos + pat.size());
-    if (pos == std::string::npos) return res;
-    size_t end = body.find(']', pos + 1);
-    if (end == std::string::npos) return res;
-    const std::string slice = body.substr(pos + 1, end - pos - 1);
-    std::stringstream ss(slice);
-    std::string tok;
-    while (std::getline(ss, tok, ',')) {
-        char* endp = nullptr;
-        double v = std::strtod(tok.c_str(), &endp);
-        if (endp != tok.c_str() && std::isfinite(v)) res.push_back(v);
+    const JsonValue* v = json_find_field(root, key);
+    if (!v || v->type != JsonValue::Type::Array) return res;
+    for (const auto& elem : v->arr_val) {
+        if (elem.type == JsonValue::Type::Number && std::isfinite(elem.num_val)) {
+            res.push_back(elem.num_val);
+        }
     }
     return res;
 }
@@ -173,6 +352,67 @@ std::string serialize_telemetry(const SystemTelemetrySnapshot& t) {
       << "\"system_avail_ram_bytes\":" << t.system_avail_ram_bytes << ","
       << "\"hw_counters_available\":" << (t.hw_counters_available ? "true" : "false") << ","
       << "\"hw_counters_note\":\"" << json_escape(t.hw_counters_note) << "\""
+      << "}";
+    return o.str();
+}
+
+std::string serialize_pulse_sample(const EnginePulseSample& p) {
+    std::ostringstream o;
+    o << "{"
+      << "\"timestamp_ms\":" << p.timestamp_ms << ","
+      << "\"engine_state\":\"" << json_escape(p.engine_state) << "\","
+      << "\"cpu_util_available\":" << (p.cpu_util_available ? "true" : "false") << ","
+      << "\"cpu_util_percent\":" << fmt_num(p.cpu_util_percent) << ","
+      << "\"per_core_util_percent\":[";
+    for (size_t i = 0; i < p.per_core_util_percent.size(); ++i) {
+        if (i) o << ",";
+        o << fmt_num(p.per_core_util_percent[i]);
+    }
+    o << "],"
+      << "\"active_threads\":" << p.active_threads << ","
+      << "\"live_gflops\":" << fmt_num(p.live_gflops) << ","
+      << "\"live_bandwidth_gbs\":" << fmt_num(p.live_bandwidth_gbs) << ","
+      << "\"process_rss_bytes\":" << p.process_rss_bytes << ","
+      << "\"process_peak_rss_bytes\":" << p.process_peak_rss_bytes << ","
+      << "\"system_avail_ram_bytes\":" << p.system_avail_ram_bytes << ","
+      << "\"active_workspace_bytes\":" << p.active_workspace_bytes << ","
+      << "\"active_working_set_bytes\":" << p.active_working_set_bytes
+      << "}";
+    return o.str();
+}
+
+std::string serialize_simd_row(const SimdKernelBenchRow& r) {
+    std::ostringstream o;
+    o << "{"
+      << "\"kernel_name\":\"" << json_escape(r.kernel_name) << "\","
+      << "\"category\":\"" << json_escape(r.category) << "\","
+      << "\"elems\":" << r.elems << ","
+      << "\"active_target\":\"" << json_escape(r.active_target) << "\","
+      << "\"lanes_f32\":" << r.lanes_f32 << ","
+      << "\"simd_ms\":" << fmt_num(r.simd_ms) << ","
+      << "\"scalar_ms\":" << fmt_num(r.scalar_ms) << ","
+      << "\"speedup\":" << fmt_num(r.speedup) << ","
+      << "\"gb_s\":" << fmt_num(r.gb_s) << ","
+      << "\"gflops\":" << fmt_num(r.gflops) << ","
+      << "\"max_abs_error\":" << fmt_num(r.max_abs_error) << ","
+      << "\"passed\":" << (r.passed ? "true" : "false")
+      << "}";
+    return o.str();
+}
+
+std::string serialize_runtime_config(const nvxk::RuntimeConfig& cfg) {
+    std::ostringstream o;
+    o << "{"
+      << "\"gemm_backend\":\"" << json_escape(nvxk::backend_kind_name(cfg.gemm_backend)) << "\","
+      << "\"vector_backend\":\"" << json_escape(nvxk::backend_kind_name(cfg.vector_backend)) << "\","
+      << "\"max_threads\":" << cfg.max_threads << ","
+      << "\"memory_budget_bytes\":" << cfg.memory_budget_bytes << ","
+      << "\"memory_budget_mb\":" << (cfg.memory_budget_bytes / (1024 * 1024)) << ","
+      << "\"enable_hwloc_affinity\":" << (cfg.enable_hwloc_affinity ? "true" : "false") << ","
+      << "\"enable_trace\":" << (cfg.enable_trace ? "true" : "false") << ","
+      << "\"small_gemm_flops_threshold\":" << fmt_num(cfg.small_gemm_flops_threshold) << ","
+      << "\"blis_gemm_flops_threshold\":" << fmt_num(cfg.blis_gemm_flops_threshold) << ","
+      << "\"highway_min_elems_threshold\":" << cfg.highway_min_elems_threshold
       << "}";
     return o.str();
 }
@@ -280,7 +520,8 @@ std::string serialize_job_status(const JobStatus& s) {
       << "\"current_step\":\"" << json_escape(s.current_step) << "\","
       << "\"last_error\":\"" << json_escape(s.last_error) << "\","
       << "\"session_name\":\"" << json_escape(s.session_name) << "\","
-      << "\"measurement_mode\":" << (s.measurement_mode ? "true" : "false")
+      << "\"measurement_mode\":" << (s.measurement_mode ? "true" : "false") << ","
+      << "\"engine_state\":\"" << json_escape(s.engine_state) << "\""
       << "}";
     return o.str();
 }
@@ -314,6 +555,8 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
                                                     std::string& out_content_type) {
     out_status_code = 200;
     out_content_type = "application/json; charset=utf-8";
+
+    const JsonValue jbody = (method == "POST" && !body.empty()) ? parse_json_root(body) : JsonValue{};
 
     if (method == "GET" && (path == "/" || path == "/index.html")) {
         bool ok = false;
@@ -355,10 +598,9 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
            << "\"policy\":{\"gemm_backend\":\"" << json_escape(nvxk::backend_kind_name(cfg.gemm_backend)) << "\","
            << "\"vector_backend\":\"" << json_escape(nvxk::backend_kind_name(cfg.vector_backend)) << "\","
            << "\"hwloc_affinity\":" << (cfg.enable_hwloc_affinity ? "true" : "false") << "}}";
-        out_status_code = 200;
-        out_content_type = "application/json";
         return js.str();
     }
+
     if (method == "GET" && path == "/api/state") {
         const DiagnosticsReport diag = collect_diagnostics_report();
         const auto backends = list_implemented_backends();
@@ -368,8 +610,10 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
 
         std::ostringstream o;
         o << "{\"version\":\"" << XK_version_string() << "\","
+          << "\"unified_version\":\"" << NVXK_UNIFIED_VERSION_STRING << "\","
           << "\"diagnostics\":" << serialize_diagnostics(diag) << ","
           << "\"status\":" << serialize_job_status(status) << ","
+          << "\"config\":" << serialize_runtime_config(nvxk::get_runtime_config()) << ","
           << "\"backends\":[";
         for (size_t i = 0; i < backends.size(); ++i) {
             if (i) o << ",";
@@ -415,14 +659,103 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
             return o.str();
         }
         const SystemTelemetrySnapshot t = sample_system_telemetry();
+        const EnginePulseSample pulse = engine_.record_pulse_sample(t);
         std::ostringstream o;
         o << "{\"status\":" << serialize_job_status(status)
-          << ",\"telemetry_paused\":false,\"telemetry\":" << serialize_telemetry(t) << "}";
+          << ",\"telemetry_paused\":false"
+          << ",\"telemetry\":" << serialize_telemetry(t)
+          << ",\"pulse\":" << serialize_pulse_sample(pulse) << "}";
+        return o.str();
+    }
+
+    if (method == "GET" && path == "/api/pulse/history") {
+        const auto samples = engine_.get_pulse_history();
+        std::ostringstream o;
+        o << "{\"samples\":[";
+        for (size_t i = 0; i < samples.size(); ++i) {
+            if (i) o << ",";
+            o << serialize_pulse_sample(samples[i]);
+        }
+        o << "]}";
+        return o.str();
+    }
+
+    if (method == "GET" && path == "/api/config") {
+        return "{\"ok\":true,\"config\":" + serialize_runtime_config(nvxk::get_runtime_config()) + "}";
+    }
+
+    if (method == "POST" && path == "/api/config") {
+        auto cfg = nvxk::get_runtime_config();
+        const std::string gbk = json_get_string(jbody, "gemm_backend", "");
+        if (!gbk.empty()) cfg.gemm_backend = nvxk::parse_backend_kind(gbk);
+        const std::string vbk = json_get_string(jbody, "vector_backend", "");
+        if (!vbk.empty()) cfg.vector_backend = nvxk::parse_backend_kind(vbk);
+        if (json_find_field(jbody, "max_threads") != nullptr) {
+            cfg.max_threads = std::max(0, static_cast<int>(json_get_number(jbody, "max_threads", cfg.max_threads)));
+        }
+        if (json_find_field(jbody, "memory_budget_mb") != nullptr) {
+            const size_t mb = static_cast<size_t>(std::max(1.0, std::min(4096.0, json_get_number(jbody, "memory_budget_mb", 64.0))));
+            cfg.memory_budget_bytes = mb * 1024 * 1024;
+        }
+        if (json_find_field(jbody, "enable_hwloc_affinity") != nullptr) {
+            cfg.enable_hwloc_affinity = json_get_bool(jbody, "enable_hwloc_affinity", cfg.enable_hwloc_affinity);
+        }
+        if (json_find_field(jbody, "enable_trace") != nullptr) {
+            cfg.enable_trace = json_get_bool(jbody, "enable_trace", cfg.enable_trace);
+        }
+        nvxk::set_runtime_config(cfg);
+        engine_.add_log("INFO", std::string("Updated RuntimeConfig: gemm=") + nvxk::backend_kind_name(cfg.gemm_backend) +
+                        ", vec=" + nvxk::backend_kind_name(cfg.vector_backend) +
+                        ", max_threads=" + std::to_string(cfg.max_threads) +
+                        ", budget=" + std::to_string(cfg.memory_budget_bytes / (1024 * 1024)) + "MB");
+        return "{\"ok\":true,\"config\":" + serialize_runtime_config(cfg) + "}";
+    }
+
+    if (method == "POST" && path == "/api/config/reset") {
+        nvxk::RuntimeConfig def_cfg;
+        nvxk::set_runtime_config(def_cfg);
+        engine_.add_log("INFO", "RuntimeConfig reset to defaults.");
+        return "{\"ok\":true,\"config\":" + serialize_runtime_config(nvxk::get_runtime_config()) + "}";
+    }
+
+    if (method == "POST" && path == "/api/simd/benchmark") {
+        const size_t n = static_cast<size_t>(std::max(256.0, json_get_number(jbody, "n", 65536)));
+        const int runs = static_cast<int>(std::max(1.0, json_get_number(jbody, "runs", 5)));
+        std::string err;
+        auto rows = engine_.run_simd_benchmark(n, runs, err);
+        if (!err.empty()) {
+            out_status_code = 409;
+            return "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}";
+        }
+        std::ostringstream o;
+        o << "{\"ok\":true,\"results\":[";
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (i) o << ",";
+            o << serialize_simd_row(rows[i]);
+        }
+        o << "]}";
+        return o.str();
+    }
+
+    if (method == "GET" && path == "/api/simd/results") {
+        const auto rows = engine_.get_last_simd_results();
+        const auto sinfo = nvxk::simd::query_info();
+        std::ostringstream o;
+        o << "{\"ok\":true,\"active_target\":\"" << json_escape(sinfo.active_target)
+          << "\",\"lanes_f32\":" << sinfo.lanes_f32
+          << ",\"lanes_f64\":" << sinfo.lanes_f64
+          << ",\"highway_active\":" << (sinfo.highway_active ? "true" : "false")
+          << ",\"results\":[";
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (i) o << ",";
+            o << serialize_simd_row(rows[i]);
+        }
+        o << "]}";
         return o.str();
     }
 
     if (method == "POST" && path == "/api/calibrate") {
-        const double budget_ms = json_get_number(body, "budget_ms", 200.0);
+        const double budget_ms = json_get_number(jbody, "budget_ms", 200.0);
         XK_HardwareProfile prof;
         std::string err;
         if (!engine_.run_calibration(budget_ms, prof, err)) {
@@ -435,17 +768,17 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     }
 
     if (method == "POST" && path == "/api/plan") {
-        const size_t M = static_cast<size_t>(std::max(0.0, json_get_number(body, "M", 256)));
-        const size_t K = static_cast<size_t>(std::max(0.0, json_get_number(body, "K", 256)));
-        const size_t N = static_cast<size_t>(std::max(0.0, json_get_number(body, "N", 256)));
-        const std::string precision = json_get_string(body, "precision", "f32");
-        const std::string backend = json_get_string(body, "backend", "auto_asm");
-        const int threads = static_cast<int>(json_get_number(body, "threads", 2));
-        const size_t budget_kb = static_cast<size_t>(std::max(0.0, json_get_number(body, "budget_kb", 65536)));
+        const size_t M = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "M", 256)));
+        const size_t K = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "K", 256)));
+        const size_t N = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "N", 256)));
+        const std::string precision = json_get_string(jbody, "precision", "f32");
+        const std::string backend = json_get_string(jbody, "backend", "auto_asm");
+        const int threads = static_cast<int>(json_get_number(jbody, "threads", 2));
+        const size_t budget_kb = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "budget_kb", 65536)));
 
         XK_ExecutionPlan p;
         std::string err;
-        if (!inspect_gemm_plan(M, K, N, precision, backend, threads, budget_kb * 1024, p, err)) {
+        if (!inspect_gemm_plan(M, K, N, precision, backend, threads, clamp_budget_kb_to_bytes(static_cast<double>(budget_kb)), p, err)) {
             out_status_code = 400;
             return "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}";
         }
@@ -470,19 +803,23 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
 
     if (method == "POST" && path == "/api/benchmark/start") {
         BenchmarkConfig cfg;
-        cfg.M = static_cast<size_t>(std::max(0.0, json_get_number(body, "M", 256)));
-        cfg.K = static_cast<size_t>(std::max(0.0, json_get_number(body, "K", 256)));
-        cfg.N = static_cast<size_t>(std::max(0.0, json_get_number(body, "N", 256)));
-        cfg.precision = json_get_string(body, "precision", "f32");
-        auto bks = json_get_string_array(body, "backends");
+        cfg.M = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "M", 256)));
+        cfg.K = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "K", 256)));
+        cfg.N = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "N", 256)));
+        cfg.precision = json_get_string(jbody, "precision", "f32");
+        auto bks = json_get_string_array(jbody, "backends");
         if (!bks.empty()) cfg.backends = bks;
-        cfg.threads = static_cast<int>(json_get_number(body, "threads", 2));
-        cfg.runs = static_cast<int>(json_get_number(body, "runs", 5));
-        cfg.cold_cache = json_get_bool(body, "cold_cache", false);
-        cfg.measurement_mode = json_get_bool(body, "measurement_mode", true);
-        cfg.run_validation = json_get_bool(body, "run_validation", true);
-        cfg.memory_budget_bytes = static_cast<size_t>(std::max(0.0, json_get_number(body, "budget_kb", 65536))) * 1024;
-        cfg.seed = static_cast<uint32_t>(std::max(0.0, json_get_number(body, "seed", 42)));
+        cfg.threads = static_cast<int>(json_get_number(jbody, "threads", 2));
+        auto tcs = json_get_number_array(jbody, "thread_counts");
+        for (double t : tcs) {
+            if (t >= 1.0) cfg.thread_counts.push_back(static_cast<int>(t));
+        }
+        cfg.runs = static_cast<int>(json_get_number(jbody, "runs", 5));
+        cfg.cold_cache = json_get_bool(jbody, "cold_cache", false);
+        cfg.measurement_mode = json_get_bool(jbody, "measurement_mode", true);
+        cfg.run_validation = json_get_bool(jbody, "run_validation", true);
+        cfg.memory_budget_bytes = clamp_budget_kb_to_bytes(json_get_number(jbody, "budget_kb", 65536));
+        cfg.seed = static_cast<uint32_t>(std::max(0.0, json_get_number(jbody, "seed", 42)));
 
         std::string err;
         if (!engine_.start_benchmark(cfg, err)) {
@@ -502,8 +839,29 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
         return "{\"ok\":true}";
     }
 
+    if (method == "GET" && path == "/api/results/files") {
+        std::vector<std::string> files;
+        std::error_code ec;
+        if (std::filesystem::exists(results_dir_, ec) && std::filesystem::is_directory(results_dir_, ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(results_dir_, ec)) {
+                if (entry.is_regular_file(ec) && entry.path().extension() == ".csv") {
+                    files.push_back(entry.path().filename().string());
+                }
+            }
+        }
+        std::sort(files.begin(), files.end());
+        std::ostringstream o;
+        o << "{\"ok\":true,\"files\":[";
+        for (size_t i = 0; i < files.size(); ++i) {
+            if (i) o << ",";
+            o << "\"" << json_escape(files[i]) << "\"";
+        }
+        o << "]}";
+        return o.str();
+    }
+
     if (method == "POST" && path == "/api/benchmark/import_csv") {
-        const std::string file = json_get_string(body, "file", "v2_opt_auto_asm.csv");
+        const std::string file = json_get_string(jbody, "file", "v2_opt_auto_asm.csv");
         // Security: reject path traversal
         if (file.find("..") != std::string::npos || file.find('/') != std::string::npos || file.find('\\') != std::string::npos) {
             out_status_code = 400;
@@ -514,21 +872,21 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     }
 
     if (method == "POST" && path == "/api/matrix_lab/run") {
-        const std::string op = json_get_string(body, "operation", "gemm");
-        const std::string prec = json_get_string(body, "precision", "f32");
-        const std::string bk = json_get_string(body, "backend", "auto_asm");
-        const size_t M = static_cast<size_t>(std::max(0.0, json_get_number(body, "M", 4)));
-        const size_t K = static_cast<size_t>(std::max(0.0, json_get_number(body, "K", 4)));
-        const size_t N = static_cast<size_t>(std::max(0.0, json_get_number(body, "N", 4)));
-        const int threads = static_cast<int>(json_get_number(body, "threads", 2));
-        const size_t budget_kb = static_cast<size_t>(std::max(0.0, json_get_number(body, "budget_kb", 65536)));
-        const uint32_t seed = static_cast<uint32_t>(std::max(0.0, json_get_number(body, "seed", 42)));
-        const bool validate = json_get_bool(body, "validate", true);
-        auto cA = json_get_number_array(body, "custom_A");
-        auto cB = json_get_number_array(body, "custom_B");
+        const std::string op = json_get_string(jbody, "operation", "gemm");
+        const std::string prec = json_get_string(jbody, "precision", "f32");
+        const std::string bk = json_get_string(jbody, "backend", "auto_asm");
+        const size_t M = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "M", 4)));
+        const size_t K = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "K", 4)));
+        const size_t N = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "N", 4)));
+        const int threads = static_cast<int>(json_get_number(jbody, "threads", 2));
+        const size_t budget_kb = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "budget_kb", 65536)));
+        const uint32_t seed = static_cast<uint32_t>(std::max(0.0, json_get_number(jbody, "seed", 42)));
+        const bool validate = json_get_bool(jbody, "validate", true);
+        auto cA = json_get_number_array(jbody, "custom_A");
+        auto cB = json_get_number_array(jbody, "custom_B");
 
         MatrixRunSummary r = engine_.run_matrix_lab(
-            op, prec, bk, M, K, N, threads, budget_kb * 1024, seed, validate,
+            op, prec, bk, M, K, N, threads, clamp_budget_kb_to_bytes(static_cast<double>(budget_kb)), seed, validate,
             cA.empty() ? nullptr : &cA, cB.empty() ? nullptr : &cB);
         if (!r.success) {
             out_status_code = 400;
@@ -585,31 +943,38 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
         return oss.str();
     }
 
-    if (method == "POST" && path == "/api/matrix_lab/blas") {
-        const std::string precision = json_get_string(body, "precision", "f32");
-        const std::string layout = json_get_string(body, "layout", "row");
-        const std::string trans_a = json_get_string(body, "trans_a", "N");
-        const std::string trans_b = json_get_string(body, "trans_b", "N");
-        const size_t M = static_cast<size_t>(std::max(1.0, json_get_number(body, "M", 64)));
-        const size_t N = static_cast<size_t>(std::max(1.0, json_get_number(body, "N", 64)));
-        const size_t K = static_cast<size_t>(std::max(1.0, json_get_number(body, "K", 64)));
-        const double alpha = json_get_number(body, "alpha", 1.0);
-        const double beta = json_get_number(body, "beta", 0.0);
-        const int threads = static_cast<int>(json_get_number(body, "threads", 0));
-        const size_t budget_mb = static_cast<size_t>(std::max(0.0, json_get_number(body, "budget_mb", 64)));
-        const uint32_t seed = static_cast<uint32_t>(std::max(1.0, json_get_number(body, "seed", 42)));
-        const bool validate = json_get_bool(body, "validate", true);
+    if (method == "POST" && path == "/api/logs/clear") {
+        engine_.clear_logs();
+        return "{\"ok\":true}";
+    }
 
-        const MatrixRunSummary r = run_generalized_gemm_lab(
+    if (method == "POST" && path == "/api/matrix_lab/blas") {
+        const std::string precision = json_get_string(jbody, "precision", "f32");
+        const std::string layout = json_get_string(jbody, "layout", "row");
+        const std::string trans_a = json_get_string(jbody, "trans_a", "N");
+        const std::string trans_b = json_get_string(jbody, "trans_b", "N");
+        const size_t M = static_cast<size_t>(std::max(1.0, json_get_number(jbody, "M", 64)));
+        const size_t N = static_cast<size_t>(std::max(1.0, json_get_number(jbody, "N", 64)));
+        const size_t K = static_cast<size_t>(std::max(1.0, json_get_number(jbody, "K", 64)));
+        const double alpha = json_get_number(jbody, "alpha", 1.0);
+        const double beta = json_get_number(jbody, "beta", 0.0);
+        const int threads = static_cast<int>(json_get_number(jbody, "threads", 0));
+        const size_t budget_mb = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "budget_mb", 64)));
+        const uint32_t seed = static_cast<uint32_t>(std::max(1.0, json_get_number(jbody, "seed", 42)));
+        const bool validate = json_get_bool(jbody, "validate", true);
+
+        bool busy_conflict = false;
+        const MatrixRunSummary r = engine_.run_generalized_blas_lab(
             precision, layout, trans_a, trans_b, M, N, K, alpha, beta,
-            threads, budget_mb * 1024 * 1024, seed, validate);
-        engine_.add_log(r.success ? "INFO" : "ERROR",
-                        "Generalized BLAS GEMM (" + precision + ", " + layout + ", " + trans_a + trans_b +
-                        ", " + std::to_string(M) + "x" + std::to_string(N) + "x" + std::to_string(K) +
-                        "): " + (r.success ? "OK" : r.error_message));
+            threads, clamp_budget_mb_to_bytes(static_cast<double>(budget_mb)), seed, validate, busy_conflict);
+        if (busy_conflict) {
+            out_status_code = 409;
+            return "{\"ok\":false,\"success\":false,\"error\":\"" + json_escape(r.error_message) + "\"}";
+        }
 
         std::ostringstream oss;
-        oss << "{\"success\":" << (r.success ? "true" : "false")
+        oss << "{\"ok\":" << (r.success ? "true" : "false")
+            << ",\"success\":" << (r.success ? "true" : "false")
             << ",\"error\":\"" << json_escape(r.error_message) << "\""
             << ",\"precision\":\"" << json_escape(r.precision) << "\""
             << ",\"backend\":\"" << json_escape(r.backend) << "\""
@@ -628,9 +993,9 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     }
 
     if (method == "POST" && path == "/api/reliability/run") {
-        const std::string prec = json_get_string(body, "precision", "f32");
-        const std::string bk = json_get_string(body, "backend", "auto_asm");
-        const uint32_t seed = static_cast<uint32_t>(std::max(0.0, json_get_number(body, "seed", 42)));
+        const std::string prec = json_get_string(jbody, "precision", "f32");
+        const std::string bk = json_get_string(jbody, "backend", "auto_asm");
+        const uint32_t seed = static_cast<uint32_t>(std::max(0.0, json_get_number(jbody, "seed", 42)));
         std::string err;
         auto results = engine_.run_reliability_suite(prec, bk, seed, err);
         if (!err.empty()) {
@@ -665,7 +1030,8 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     return "{\"ok\":false,\"error\":\"Not found\"}";
 }
 
-bool WorkbenchHttpServer::start(uint16_t port, std::string& out_error) {
+bool WorkbenchHttpServer::start(uint16_t port, std::string& out_error,
+                                const std::function<void(uint16_t)>& on_ready) {
 #if defined(_WIN32)
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
@@ -719,29 +1085,123 @@ bool WorkbenchHttpServer::start(uint16_t port, std::string& out_error) {
     listen_sock_ = sock;
     running_.store(true);
 
-    while (running_.load()) {
+    {
+        std::lock_guard<std::mutex> lk(queue_mutex_);
+        workers_stopping_ = false;
+    }
+    constexpr size_t kNumWorkers = 8;
+    workers_.reserve(kNumWorkers);
+    for (size_t i = 0; i < kNumWorkers; ++i) {
+        workers_.emplace_back(&WorkbenchHttpServer::client_worker_loop, this);
+    }
+    if (on_ready) {
+        on_ready(port_);
+    }
+
+    while (running_.load(std::memory_order_relaxed)) {
+#if defined(_WIN32)
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(NATIVE_SOCK(listen_sock_), &rfds);
+        timeval tv{};
+        tv.tv_sec = 0;
+        tv.tv_usec = 150000;
+        int ready = select(0, &rfds, nullptr, nullptr, &tv);
+#else
+        pollfd pfd{};
+        pfd.fd = NATIVE_SOCK(listen_sock_);
+        pfd.events = POLLIN;
+        int ready = poll(&pfd, 1, 150);
+#endif
+        if (ready <= 0) continue;
+        if (!running_.load(std::memory_order_relaxed)) break;
+
         sockaddr_in cli{};
         socklen_t clen = sizeof(cli);
         intptr_t cs = static_cast<intptr_t>(
             accept(NATIVE_SOCK(listen_sock_), reinterpret_cast<sockaddr*>(&cli), &clen));
         if (cs < 0) {
-            if (!running_.load()) break;
+            if (!running_.load(std::memory_order_relaxed)) break;
             continue;
         }
-        std::thread(&WorkbenchHttpServer::serve_client, this, cs).detach();
+
+        // Apply 5s recv/send timeouts to protect against Slowloris / hung sockets (HIGH-04)
+#if defined(_WIN32)
+        DWORD timeout_ms = 5000;
+        setsockopt(NATIVE_SOCK(cs), SOL_SOCKET, SO_RCVTIMEO,
+                   reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
+        setsockopt(NATIVE_SOCK(cs), SOL_SOCKET, SO_SNDTIMEO,
+                   reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
+#else
+        timeval sock_tv{};
+        sock_tv.tv_sec = 5;
+        sock_tv.tv_usec = 0;
+        setsockopt(NATIVE_SOCK(cs), SOL_SOCKET, SO_RCVTIMEO, &sock_tv, sizeof(sock_tv));
+        setsockopt(NATIVE_SOCK(cs), SOL_SOCKET, SO_SNDTIMEO, &sock_tv, sizeof(sock_tv));
+#endif
+
+        {
+            std::lock_guard<std::mutex> lk(queue_mutex_);
+            if (client_queue_.size() >= 64) {
+                CLOSE_SOCK(cs);
+                continue;
+            }
+            client_queue_.push(cs);
+        }
+        queue_cv_.notify_one();
     }
+
+    stop();
     return true;
 }
 
-void WorkbenchHttpServer::stop() {
-    if (running_.exchange(false)) {
-        if (listen_sock_ >= 0) {
-            CLOSE_SOCK(listen_sock_);
-            listen_sock_ = -1;
+void WorkbenchHttpServer::client_worker_loop() {
+    while (true) {
+        intptr_t cs = -1;
+        {
+            std::unique_lock<std::mutex> lk(queue_mutex_);
+            queue_cv_.wait(lk, [&]() { return workers_stopping_ || !client_queue_.empty(); });
+            if (workers_stopping_ && client_queue_.empty()) break;
+            cs = client_queue_.front();
+            client_queue_.pop();
         }
+        if (cs >= 0) {
+            serve_client(cs);
+        }
+    }
+}
+
+void WorkbenchHttpServer::stop_workers() {
+    {
+        std::lock_guard<std::mutex> lk(queue_mutex_);
+        workers_stopping_ = true;
+        while (!client_queue_.empty()) {
+            CLOSE_SOCK(client_queue_.front());
+            client_queue_.pop();
+        }
+    }
+    queue_cv_.notify_all();
+    for (auto& w : workers_) {
+        if (w.joinable()) w.join();
+    }
+    workers_.clear();
+}
+
+void WorkbenchHttpServer::stop() {
+    running_.store(false, std::memory_order_relaxed);
+    if (listen_sock_ >= 0) {
+        const intptr_t s_to_close = listen_sock_;
+        listen_sock_ = -1;
+#if !defined(_WIN32)
+        shutdown(NATIVE_SOCK(s_to_close), SHUT_RDWR);
+#endif
+        CLOSE_SOCK(s_to_close);
+        stop_workers();
 #if defined(_WIN32)
         WSACleanup();
 #endif
+    } else {
+        stop_workers();
     }
 }
 
@@ -750,9 +1210,11 @@ void WorkbenchHttpServer::serve_client(intptr_t client_sock) {
     char buf[4096];
     size_t content_length = 0;
     size_t header_end = std::string::npos;
+    bool payload_too_large = false;
+    bool invalid_content_length = false;
 
     constexpr size_t kMaxReqBytes = 2 * 1024 * 1024;
-    while (req.size() < kMaxReqBytes) {
+    while (req.size() < kMaxReqBytes + 8192) {
         const auto n = recv(NATIVE_SOCK(client_sock), buf, sizeof(buf), 0);
         if (n <= 0) break;
         req.append(buf, static_cast<size_t>(n));
@@ -765,8 +1227,24 @@ void WorkbenchHttpServer::serve_client(intptr_t client_sock) {
                                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
                 size_t cl = lower.find("content-length:");
                 if (cl != std::string::npos) {
-                    const unsigned long long parsed = std::strtoull(lower.c_str() + cl + 15, nullptr, 10);
-                    content_length = (parsed > kMaxReqBytes) ? kMaxReqBytes : static_cast<size_t>(parsed);
+                    const char* p = lower.c_str() + cl + 15;
+                    while (*p == ' ' || *p == '\t') ++p;
+                    if (*p == '-') {
+                        invalid_content_length = true;
+                        break;
+                    }
+                    char* endp = nullptr;
+                    errno = 0;
+                    const unsigned long long parsed = std::strtoull(p, &endp, 10);
+                    if (endp == p) {
+                        invalid_content_length = true;
+                        break;
+                    }
+                    if (errno == ERANGE || parsed > kMaxReqBytes) {
+                        payload_too_large = true;
+                        break;
+                    }
+                    content_length = static_cast<size_t>(parsed);
                 }
             }
         }
@@ -781,39 +1259,74 @@ void WorkbenchHttpServer::serve_client(intptr_t client_sock) {
         return;
     }
 
-    const size_t line_end = req.find("\r\n");
-    std::istringstream rl(req.substr(0, line_end));
-    std::string method, full_path;
-    rl >> method >> full_path;
-    std::string path = full_path;
-    const size_t qpos = path.find('?');
-    if (qpos != std::string::npos) path = path.substr(0, qpos);
-    const std::string body = req.substr(header_end + 4, content_length);
-
     int status_code = 200;
     std::string content_type = "application/json";
-    std::string resp_body = handle_api_request(method, path, body, status_code, content_type);
+    std::string resp_body;
+
+    if (payload_too_large) {
+        status_code = 413;
+        resp_body = "{\"ok\":false,\"error\":\"Payload Too Large (max 2 MiB)\"}";
+    } else if (invalid_content_length) {
+        status_code = 400;
+        resp_body = "{\"ok\":false,\"error\":\"Invalid Content-Length header\"}";
+    } else if (req.size() - (header_end + 4) < content_length) {
+        status_code = 400;
+        resp_body = "{\"ok\":false,\"error\":\"Incomplete request body\"}";
+    } else {
+        const size_t line_end = req.find("\r\n");
+        std::istringstream rl(req.substr(0, line_end));
+        std::string method, full_path;
+        rl >> method >> full_path;
+        std::string path = full_path;
+        const size_t qpos = path.find('?');
+        if (qpos != std::string::npos) path = path.substr(0, qpos);
+        std::string lower_hdrs = req.substr(0, header_end);
+        std::transform(lower_hdrs.begin(), lower_hdrs.end(), lower_hdrs.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const std::string host_hdr = extract_header_value(lower_hdrs, "host:");
+        const std::string origin_hdr = extract_header_value(lower_hdrs, "origin:");
+        if (!is_allowed_local_host(host_hdr) ||
+            (method == "POST" && !is_allowed_local_origin(origin_hdr))) {
+            status_code = 403;
+            resp_body = "{\"ok\":false,\"error\":\"Forbidden Host or Origin (localhost only)\"}";
+        } else {
+            const std::string body = req.substr(header_end + 4, content_length);
+            resp_body = handle_api_request(method, path, body, status_code, content_type);
+        }
+    }
 
     const char* status_text = (status_code == 200) ? "OK"
                               : (status_code == 400) ? "Bad Request"
+                              : (status_code == 403) ? "Forbidden"
+                              : (status_code == 404) ? "Not Found"
+                              : (status_code == 405) ? "Method Not Allowed"
                               : (status_code == 409) ? "Conflict"
-                                                     : "Not Found";
+                              : (status_code == 413) ? "Payload Too Large"
+                              : (status_code == 500) ? "Internal Server Error"
+                                                     : "Error";
 
     std::ostringstream resp;
     resp << "HTTP/1.1 " << status_code << " " << status_text << "\r\n"
          << "Content-Type: " << content_type << "\r\n"
          << "Content-Length: " << resp_body.size() << "\r\n"
          << "Cache-Control: no-store\r\n"
+         << "X-Content-Type-Options: nosniff\r\n"
+         << "Referrer-Policy: no-referrer\r\n"
          << "Connection: close\r\n\r\n"
          << resp_body;
-
     const std::string wire = resp.str();
+
     size_t sent = 0;
     while (sent < wire.size()) {
-        const auto s = send(NATIVE_SOCK(client_sock), wire.data() + sent,
-                            static_cast<int>(wire.size() - sent), 0);
-        if (s <= 0) break;
-        sent += static_cast<size_t>(s);
+#if defined(__linux__)
+        constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+        constexpr int kSendFlags = 0;
+#endif
+        const auto n = send(NATIVE_SOCK(client_sock), wire.data() + sent,
+                            static_cast<int>(wire.size() - sent), kSendFlags);
+        if (n <= 0) break;
+        sent += static_cast<size_t>(n);
     }
     CLOSE_SOCK(client_sock);
 }

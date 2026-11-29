@@ -32,7 +32,7 @@ struct SystemTelemetrySnapshot {
     size_t system_avail_ram_bytes = 0;
 
     bool hw_counters_available = false;
-    std::string hw_counters_note = "Unavailable (Intel PCM / Linux perf_event MSR access not enabled)";
+    std::string hw_counters_note = "Chưa bật (không có quyền truy cập MSR Intel PCM / Linux perf_event; chỉ hiển thị số liệu đo trực tiếp từ OS)";
 };
 
 struct DiagnosticsReport {

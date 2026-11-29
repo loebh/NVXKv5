@@ -42,34 +42,34 @@ std::vector<EngineeringInsight> generate_engineering_insights(
     } else if (!diag.profile.calibrated) {
         out.push_back({
             next_id(), "CPU",
-            "Hardware profile is using default estimates (uncalibrated)",
-            "info", "Informational",
-            "peak_1t=" + fmt_dbl(diag.profile.peak_gflops_1t, 1) + " GF (default), BW=" +
+            "Hồ sơ phần cứng đang dùng ước lượng mặc định (chưa hiệu chuẩn)",
+            "info", "Thông tin",
+            "Đỉnh 1T=" + fmt_dbl(diag.profile.peak_gflops_1t, 1) + " GFLOPS (mặc định), Băng thông=" +
                 fmt_dbl(diag.profile.mem_bandwidth_gbs, 1) + " GB/s",
-            "Adaptive Planner thread and cache-blocking thresholds are using uncalibrated defaults.",
-            "Run 'Calibrate Hardware' (~200 ms) from the top bar to measure actual 1T peak, RAM bandwidth, and OpenMP fork cost."
+            "Các ngưỡng phân luồng và phân khối Cache của Bộ lập lịch đang dùng tham số mặc định, chưa đo trên máy này.",
+            "Bấm nút 'Hiệu chuẩn CPU' (~200 ms) trên thanh công cụ để đo đỉnh 1 nhân, băng thông RAM và chi phí OpenMP thực tế."
         });
     }
 
     if (diag.profile.hw.has_avx512f) {
         out.push_back({
             next_id(), "CPU",
-            "Host CPU exposes AVX-512F; NVXK intentionally targets 256-bit AVX2+FMA",
-            "info", "Confirmed",
-            "CPUID AVX-512F=Yes, NVXK binary AVX-512=No",
-            "NVXK v2 scopes SIMD kernels to 256-bit AVX2+FMA for Intel Core i7-7700 target parity.",
-            "When comparing against AVX-512 BLAS libraries on Xeon CPUs, expect ~2x narrower vector width on compute-bound square GEMM."
+            "CPU hỗ trợ AVX-512F; lõi GEMM NVXK dùng 256-bit AVX2+FMA tương thích rộng",
+            "info", "Đã xác nhận",
+            "CPUID AVX-512F=Có | Lõi GEMM=AVX2+FMA | Highway Vector/AI=Tự động AVX-512",
+            "Lõi GEMM tập trung vào AVX2+FMA 256-bit cho CPU phổ thông, trong khi Highway v5 Vector/AI tự động kích hoạt AVX-512 khi phần cứng hỗ trợ.",
+            "Khi so với thư viện BLAS AVX-512 trên CPU máy chủ, độ rộng vector của GEMM AVX2 nhỏ hơn khoảng 2 lần."
         });
     }
 
     if (history.empty()) {
         out.push_back({
             next_id(), "Performance",
-            "Awaiting benchmark measurements",
-            "info", "Unverified",
-            "0 measured runs in current session",
-            "No computational kernels have been benchmarked yet in this session.",
-            "Launch a benchmark from Overview or Performance Benchmark to populate KPIs, charts, and comparative insights."
+            "Chưa có dữ liệu đo hiệu năng trong phiên này",
+            "info", "Chưa kiểm chứng",
+            "0 lượt đo trong phiên hiện tại",
+            "Chưa có kernel tính toán nào được chạy đo trong phiên làm việc này.",
+            "Hãy chạy thí nghiệm tại Experiment Studio hoặc Phòng Benchmark để sinh biểu đồ và phân tích so sánh."
         });
         return out;
     }
@@ -94,29 +94,29 @@ std::vector<EngineeringInsight> generate_engineering_insights(
     if (nan_total > 0 || fail_count > 0) {
         out.push_back({
             next_id(), "Numerical Reliability",
-            "Numerical validation failure detected",
-            "critical", "Confirmed",
-            std::to_string(fail_count) + " failed run(s), " + std::to_string(nan_total) + " NaN/Inf",
-            "Worst max_rel_error=" + fmt_sci(worst_rel) + " in " + worst_fn + " exceeded tolerance against f64 reference.",
-            "Open Numerical Reliability tab to inspect the error heatmap, input seed, and failing tile coordinates."
+            "Phát hiện lỗi kiểm định độ chính xác số học",
+            "critical", "Đã xác nhận",
+            std::to_string(fail_count) + " lượt thất bại, " + std::to_string(nan_total) + " giá trị NaN/Inf",
+            "Sai số tương đối lớn nhất=" + fmt_sci(worst_rel) + " tại " + worst_fn + " vượt ngưỡng cho phép so với chuẩn FP64.",
+            "Mở mục Ma trận & Độ chính xác để xem Bản đồ nhiệt sai số và tọa độ ô lệch."
         });
     } else if (validated_count > 0) {
         out.push_back({
             next_id(), "Numerical Reliability",
-            "Measured runs within f64 reference tolerance",
-            "positive", "Confirmed",
-            std::to_string(validated_count) + " validated run(s), worst max_rel_err = " + fmt_sci(worst_rel),
-            "All validated runs in this session passed IEEE-754 reference comparison with 0 NaN/Inf values.",
-            "Passing benchmark shapes does not prove edge-case correctness; run the 7-shape Edge-Case Suite in Numerical Reliability."
+            "Toàn bộ lượt đo đạt chuẩn độ chính xác so với FP64",
+            "positive", "Đã xác nhận",
+            std::to_string(validated_count) + " lượt đã kiểm định, sai số tương đối lớn nhất = " + fmt_sci(worst_rel),
+            "Tất cả lượt đo trong phiên này đều khớp chuẩn IEEE-754 và không có giá trị NaN/Inf.",
+            "Nên chạy thêm Bộ kiểm định 7 hình dạng biên ở mục Ma trận & Độ chính xác để xác nhận các trường hợp biên."
         });
     } else {
         out.push_back({
             next_id(), "Numerical Reliability",
-            "Benchmark runs have not been numerically validated",
-            "info", "Unverified",
-            "0 of " + std::to_string(history.size()) + " run(s) validated",
-            "Validation was disabled for recorded runs; numerical accuracy against f64 reference is unverified.",
-            "Re-run with validation enabled or launch the 7-shape Edge-Case Suite in Numerical Reliability."
+            "Các lượt đo chưa bật kiểm định sai số",
+            "info", "Chưa kiểm chứng",
+            "0 / " + std::to_string(history.size()) + " lượt được kiểm định",
+            "Tính năng đối chiếu sai số đang tắt nên chưa xác nhận được độ chính xác so với chuẩn FP64.",
+            "Bật tùy chọn Validate vs FP64 rồi chạy lại, hoặc chạy Bộ 7 hình dạng biên."
         });
     }
 
@@ -130,7 +130,6 @@ std::vector<EngineeringInsight> generate_engineering_insights(
     for (const auto& r : history) {
         if (r.session_name != latest_sess) continue;
         if (!best_row || r.gflops > best_row->gflops) best_row = &r;
-        if (r.backend == "ikj" || r.backend == "naive") scalar_row = &r;
         if (r.backend == "auto_asm" || r.backend == "avx2_asm") asm_row = &r;
         if (r.backend == "auto" || r.backend == "avx2") int_row = &r;
 
@@ -140,11 +139,11 @@ std::vector<EngineeringInsight> generate_engineering_insights(
             if (cv > 10.0) {
                 out.push_back({
                     next_id(), "Performance",
-                    "Elevated latency variance on " + r.backend,
-                    "warning", "Suspected",
-                    "CV = " + fmt_dbl(cv, 1) + "% (std=" + fmt_dbl(r.stddev_ms, 3) + " ms)",
-                    "Sample-to-sample variance exceeded 10% across " + std::to_string(r.sample_count) + " runs.",
-                    "Correlated with OS scheduling or CPU frequency scaling (not proven cause); re-run in Measurement Mode with >= 9 runs."
+                    "Độ dao động thời gian chạy cao ở " + r.backend,
+                    "warning", "Nghi ngờ",
+                    "CV = " + fmt_dbl(cv, 1) + "% (độ lệch chuẩn=" + fmt_dbl(r.stddev_ms, 3) + " ms)",
+                    "Biến thiên giữa các lần lặp vượt 10% trên " + std::to_string(r.sample_count) + " mẫu đo.",
+                    "Thường liên quan đến tiến trình nền OS hoặc biến thiên xung nhịp CPU; hãy bật Measurement Mode và tăng số lần lặp >= 9."
                 });
             }
         }
@@ -153,24 +152,28 @@ std::vector<EngineeringInsight> generate_engineering_insights(
         if (r.budget_clamped) {
             out.push_back({
                 next_id(), "Memory",
-                "Adaptive Planner clamped block sizes to fit memory budget",
-                "info", "Confirmed",
-                "Workspace=" + fmt_dbl(static_cast<double>(r.workspace_bytes) / 1024.0, 1) + " KiB, blocks=(" +
+                "Bộ lập lịch đã tự co kích thước khối để vừa ngân sách bộ nhớ",
+                "info", "Đã xác nhận",
+                "Bộ nhớ đệm=" + fmt_dbl(static_cast<double>(r.workspace_bytes) / 1024.0, 1) + " KiB, khối=(" +
                     std::to_string(r.mc) + "," + std::to_string(r.kc) + "," + std::to_string(r.nc) + ")",
-                "Graceful degradation prevented OOM by shrinking (NC, MC, KC) within configured workspace budget.",
-                "Inspect Memory Analysis tab to evaluate throughput vs workspace budget trade-off."
+                "Cơ chế giảm cấp an toàn đã tự thu nhỏ (NC, MC, KC) để không vượt ngân sách RAM.",
+                "Mở mục Phân tích Bộ nhớ để xem đánh đổi giữa tốc độ và dung lượng bộ nhớ đệm."
             });
         }
 
-        // Check zero-pack Thin-M activation
-        if (r.kernel_selected == "Avx2ThinM") {
+        // Check zero-pack Thin-M / Thin-N activation
+        if (r.kernel_selected == "Avx2ThinM" || r.kernel_selected == "Avx2ThinN") {
+            const bool is_thin_n = (r.kernel_selected == "Avx2ThinN");
             out.push_back({
                 next_id(), "Memory",
-                "Zero-pack Avx2ThinM streaming kernel activated",
-                "positive", "Confirmed",
-                "Workspace = 0 KiB | " + fmt_dbl(r.gflops, 2) + " GFLOPS",
-                "Thin-M shape (M=" + std::to_string(r.M) + ") bypassed B-matrix packing and inner-loop OpenMP barriers.",
-                "Compare against manual BLIS packing to verify zero-pack streaming advantage on memory-bound shapes."
+                is_thin_n ? "Đã kích hoạt kernel zero-pack Avx2ThinN"
+                          : "Đã kích hoạt kernel zero-pack Avx2ThinM",
+                "positive", "Đã xác nhận",
+                "Bộ nhớ đệm = 0 KiB | " + fmt_dbl(r.gflops, 2) + " GFLOPS",
+                is_thin_n
+                    ? ("Hình dạng Thin-N (N=" + std::to_string(r.N) + ") bỏ qua bước đóng gói BLIS và barrier OpenMP bên trong.")
+                    : ("Hình dạng Thin-M (M=" + std::to_string(r.M) + ") bỏ qua bước đóng gói ma trận B và barrier OpenMP bên trong."),
+                "So sánh với chế độ đóng gói BLIS thủ công để kiểm chứng lợi thế zero-pack trên ma trận nghẽn băng thông."
             });
         }
 
@@ -178,28 +181,38 @@ std::vector<EngineeringInsight> generate_engineering_insights(
         if (r.working_set_bytes > diag.profile.hw.l3_bytes && r.working_set_bytes > 0) {
             out.push_back({
                 next_id(), "Memory",
-                "Workload working set exceeds L3 cache capacity",
-                "warning", "Confirmed",
-                "Working set=" + fmt_dbl(static_cast<double>(r.working_set_bytes) / (1024.0 * 1024.0), 2) +
+                "Dữ liệu ma trận vượt dung lượng bộ nhớ đệm L3",
+                "warning", "Đã xác nhận",
+                "Dung lượng làm việc=" + fmt_dbl(static_cast<double>(r.working_set_bytes) / (1024.0 * 1024.0), 2) +
                     " MiB > L3=" + fmt_dbl(static_cast<double>(diag.profile.hw.l3_bytes) / (1024.0 * 1024.0), 1) + " MiB",
-                "Input/output matrices spill to main DRAM; cache blocking (MC, KC, NC) is critical for reuse.",
-                "Test --cold-cache mode to measure DRAM-bound latency and verify measured effective bandwidth."
+                "Ma trận phải tràn ra DRAM chính; phân khối Cache (MC, KC, NC) đóng vai trò quyết định hiệu quả tái sử dụng dữ liệu.",
+                "Thử bật chế độ Cold Cache để đo độ trễ thực tế khi dữ liệu nằm hoàn toàn ngoài Cache."
             });
         }
     }
 
+    if (best_row) {
+        for (const auto& r : history) {
+            if (r.session_name == latest_sess && (r.backend == "ikj" || r.backend == "naive") &&
+                r.M == best_row->M && r.K == best_row->K && r.N == best_row->N &&
+                r.precision == best_row->precision) {
+                scalar_row = &r;
+                if (r.backend == "ikj") break;
+            }
+        }
+    }
     if (best_row && scalar_row && best_row != scalar_row && scalar_row->median_ms > 0.0) {
         const double sp = scalar_row->median_ms / best_row->median_ms;
         out.push_back({
             next_id(), "Performance",
-            "Measured " + fmt_dbl(sp, 2) + "x speedup over scalar " + scalar_row->backend,
-            "positive", "Confirmed",
-            best_row->backend + ": " + fmt_dbl(best_row->gflops, 2) + " GF vs " +
-                scalar_row->backend + ": " + fmt_dbl(scalar_row->gflops, 2) + " GF",
-            "Measured on " + std::to_string(best_row->M) + "x" + std::to_string(best_row->K) +
-                "x" + std::to_string(best_row->N) + " (" + best_row->precision + ", " +
-                std::to_string(best_row->threads_used) + "T).",
-            "Inspect Top Functions and Kernel Analysis for per-backend latency percentiles."
+            "Tăng tốc thực tế " + fmt_dbl(sp, 2) + " lần so với Scalar " + scalar_row->backend,
+            "positive", "Đã xác nhận",
+            best_row->backend + ": " + fmt_dbl(best_row->gflops, 2) + " GFLOPS so với " +
+                scalar_row->backend + ": " + fmt_dbl(scalar_row->gflops, 2) + " GFLOPS",
+            "Đo trên kích thước " + std::to_string(best_row->M) + "×" + std::to_string(best_row->K) +
+                "×" + std::to_string(best_row->N) + " (" + best_row->precision + ", " +
+                std::to_string(best_row->threads_used) + " luồng).",
+            "Xem chi tiết phân vị P95 và đường cong mở rộng đa luồng tại Phòng Benchmark hoặc Experiment Studio."
         });
     }
 
@@ -207,15 +220,15 @@ std::vector<EngineeringInsight> generate_engineering_insights(
         const double delta_pct = ((asm_row->gflops - int_row->gflops) / int_row->gflops) * 100.0;
         out.push_back({
             next_id(), "Performance",
-            std::string(delta_pct >= 0.0 ? "Inline ASM outperformed C++ intrinsics by +"
-                                         : "C++ intrinsics outperformed Inline ASM by ") +
+            std::string(delta_pct >= 0.0 ? "Inline ASM nhanh hơn C++ intrinsics +"
+                                         : "C++ intrinsics nhanh hơn Inline ASM ") +
                 fmt_dbl(std::fabs(delta_pct), 1) + "%",
             delta_pct >= 0.0 ? "positive" : "info",
-            "Confirmed",
-            asm_row->backend + "=" + fmt_dbl(asm_row->gflops, 2) + " GF vs " +
-                int_row->backend + "=" + fmt_dbl(int_row->gflops, 2) + " GF",
-            "Direct comparison within session " + latest_sess + " on identical matrices.",
-            "Verify whether delta exceeds 2x combined stddev before concluding microarchitectural gain."
+            "Đã xác nhận",
+            asm_row->backend + "=" + fmt_dbl(asm_row->gflops, 2) + " GFLOPS so với " +
+                int_row->backend + "=" + fmt_dbl(int_row->gflops, 2) + " GFLOPS",
+            "So sánh trực tiếp trong cùng phiên " + latest_sess + " trên cùng dữ liệu ma trận.",
+            "Kiểm tra chênh lệch có lớn hơn 2 lần độ lệch chuẩn hay không trước khi kết luận lợi ích vi kiến trúc."
         });
     }
 

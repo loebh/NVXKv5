@@ -8,6 +8,15 @@ import csv
 import os
 import time
 import platform
+import argparse
+
+# Lock BLAS/OpenMP thread counts BEFORE importing NumPy/OpenBLAS (MED-09)
+_ap = argparse.ArgumentParser(add_help=False)
+_ap.add_argument('--threads', type=int, default=int(os.environ.get('NVXK_BENCH_THREADS', '2')))
+_known, _ = _ap.parse_known_args()
+BENCH_THREADS = max(1, _known.threads)
+for _var in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'BLIS_NUM_THREADS'):
+    os.environ[_var] = str(BENCH_THREADS)
 import numpy as np
 
 
@@ -37,6 +46,26 @@ lib.nvxk_sgemm.argtypes = [
     ctypes.POINTER(ctypes.c_int),
 ]
 lib.nvxk_sgemm.restype = ctypes.c_int
+
+lib.nvxk_sgemm_ex.argtypes = [
+    ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+    ctypes.c_float, ctypes.POINTER(ctypes.c_float), ctypes.c_size_t,
+    ctypes.POINTER(ctypes.c_float), ctypes.c_size_t,
+    ctypes.c_float, ctypes.POINTER(ctypes.c_float), ctypes.c_size_t,
+    ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+]
+lib.nvxk_sgemm_ex.restype = ctypes.c_int
+
+lib.nvxk_dgemm_ex.argtypes = [
+    ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+    ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
+    ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
+    ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
+    ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+]
+lib.nvxk_dgemm_ex.restype = ctypes.c_int
 
 lib.nvxk_dgemm.argtypes = [
     ctypes.POINTER(ctypes.c_double),
@@ -111,12 +140,12 @@ def main():
                 ap = A.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
                 bp = B.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
                 cp = C_nvxk.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-                st_nvxk = measure(lambda: lib.nvxk_sgemm(ap, bp, cp, M, K, N, ctypes.byref(used_t)))
+                st_nvxk = measure(lambda: lib.nvxk_sgemm_ex(0, 0, 0, M, N, K, 1.0, ap, K, bp, N, 0.0, cp, N, BENCH_THREADS, ctypes.byref(used_t)))
             else:
                 ap = A.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
                 bp = B.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
                 cp = C_nvxk.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-                st_nvxk = measure(lambda: lib.nvxk_dgemm(ap, bp, cp, M, K, N, ctypes.byref(used_t)))
+                st_nvxk = measure(lambda: lib.nvxk_dgemm_ex(0, 0, 0, M, N, K, 1.0, ap, K, bp, N, 0.0, cp, N, BENCH_THREADS, ctypes.byref(used_t)))
 
             st_blas = measure(lambda: np.matmul(A, B, out=C_blas))
 

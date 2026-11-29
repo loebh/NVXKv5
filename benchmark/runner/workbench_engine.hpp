@@ -20,6 +20,7 @@ struct BenchmarkConfig {
     std::string precision = "f32";  // "f32" or "f64"
     std::vector<std::string> backends = {"ikj", "avx2", "avx2_asm", "auto", "auto_asm"};
     int threads = 2;
+    std::vector<int> thread_counts; // Optional multi-thread scaling sweep (e.g., {1, 2, 4})
     int runs = 5;
     bool cold_cache = false;
     bool measurement_mode = true;
@@ -71,6 +72,37 @@ struct BenchmarkResultRow {
     std::vector<double> raw_samples_ms;
 };
 
+struct EnginePulseSample {
+    int64_t timestamp_ms = 0;
+    std::string engine_state = "idle"; // idle | calibrating | benchmarking | matrix_lab | simd_bench | reliability
+    double cpu_util_percent = 0.0;
+    bool cpu_util_available = false;
+    std::vector<double> per_core_util_percent;
+    int active_threads = 1;
+    double live_gflops = 0.0;
+    double live_bandwidth_gbs = 0.0;
+    size_t process_rss_bytes = 0;
+    size_t process_peak_rss_bytes = 0;
+    size_t system_avail_ram_bytes = 0;
+    size_t active_workspace_bytes = 0;
+    size_t active_working_set_bytes = 0;
+};
+
+struct SimdKernelBenchRow {
+    std::string kernel_name;
+    std::string category;       // "Vector BLAS", "Reduction", "AI Activation", "Normalization", "Matrix-Vector"
+    size_t elems = 0;
+    std::string active_target;
+    size_t lanes_f32 = 1;
+    double simd_ms = 0.0;
+    double scalar_ms = 0.0;
+    double speedup = 0.0;
+    double gb_s = 0.0;
+    double gflops = 0.0;
+    double max_abs_error = 0.0;
+    bool passed = false;
+};
+
 struct LogEntry {
     std::string timestamp;
     std::string level;   // "INFO", "WARN", "ERROR"
@@ -85,6 +117,7 @@ struct JobStatus {
     std::string last_error;
     std::string session_name;
     bool measurement_mode = false;
+    std::string engine_state = "idle";
 };
 
 class WorkbenchEngine {
@@ -98,7 +131,7 @@ public:
     // Hardware calibration (thread-safe, rejects if benchmark is running)
     bool run_calibration(double budget_ms, XK_HardwareProfile& out_profile, std::string& out_error);
 
-    // Asynchronous benchmark launch & cancellation
+    // Asynchronous benchmark launch & cancellation (supports optional thread_counts scaling sweep)
     bool start_benchmark(const BenchmarkConfig& cfg, std::string& out_error);
     void cancel_benchmark();
     void wait_for_idle();
@@ -117,6 +150,20 @@ public:
         const std::vector<double>* custom_A = nullptr,
         const std::vector<double>* custom_B = nullptr);
 
+    // Generalized BLAS Lab (mutually exclusive with active benchmark/calibration jobs)
+    MatrixRunSummary run_generalized_blas_lab(
+        const std::string& precision,
+        const std::string& layout,
+        const std::string& trans_a,
+        const std::string& trans_b,
+        size_t M, size_t N, size_t K,
+        double alpha, double beta,
+        int threads,
+        size_t memory_budget_bytes,
+        uint32_t seed,
+        bool run_validation,
+        bool& out_busy_conflict);
+
     // Numerical Reliability edge-case test suite runner
     std::vector<ValidationMetrics> run_reliability_suite(
         const std::string& precision,
@@ -124,11 +171,22 @@ public:
         uint32_t seed,
         std::string& out_error);
 
+    // Real Google Highway SIMD vs Scalar micro-benchmark suite (v5.0)
+    std::vector<SimdKernelBenchRow> run_simd_benchmark(
+        size_t n,
+        int runs,
+        std::string& out_error);
+    std::vector<SimdKernelBenchRow> get_last_simd_results() const;
+
+    // Real-time Engine Pulse telemetry ring buffer
+    EnginePulseSample record_pulse_sample(const SystemTelemetrySnapshot& telemetry);
+    std::vector<EnginePulseSample> get_pulse_history() const;
+
     // History accessors
     std::vector<BenchmarkResultRow> get_history() const;
     void clear_history();
 
-    // Structured event log (v3.0+)
+    // Structured event log
     void add_log(const std::string& level, const std::string& message);
     std::vector<LogEntry> get_logs() const;
     void clear_logs();
@@ -138,19 +196,31 @@ public:
 
 private:
     void worker_loop(BenchmarkConfig cfg, std::string session_name);
+    void set_live_metrics(const std::string& state, int active_threads,
+                          double gflops, double bw_gbs,
+                          size_t ws_bytes, size_t working_set_bytes);
 
     mutable std::mutex state_mutex_;
     std::thread worker_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> busy_{false};
     std::atomic<bool> cancel_requested_{false};
     std::atomic<double> progress_{0.0};
     std::string current_step_;
     std::string last_error_;
     std::string active_session_;
     bool active_measurement_mode_ = false;
+    std::string engine_state_ = "idle";
+    int live_active_threads_ = 1;
+    double live_gflops_ = 0.0;
+    double live_bandwidth_gbs_ = 0.0;
+    size_t live_workspace_bytes_ = 0;
+    size_t live_working_set_bytes_ = 0;
     uint64_t next_result_id_ = 1;
     std::vector<BenchmarkResultRow> history_;
     std::vector<LogEntry> logs_;
+    std::vector<EnginePulseSample> pulse_ring_;
+    std::vector<SimdKernelBenchRow> last_simd_results_;
 };
 
 }  // namespace nvxk_wb

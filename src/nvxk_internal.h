@@ -55,16 +55,42 @@ void gemm_avx2_thin_m_f32(const float* A, const float* B, float* C,
                           size_t M, size_t K, size_t N,
                           int thread_count, int* actual_thread_count);
 
+void gemm_avx2_thin_n_f32(const float* A, const float* B, float* C,
+                          size_t M, size_t K, size_t N,
+                          int thread_count, int* actual_thread_count);
+
+void gemm_avx2_blis_blas_f32(XK_Transpose trans_a, XK_Transpose trans_b,
+                             size_t M, size_t N, size_t K,
+                             float alpha, const float* A, size_t lda,
+                             const float* B, size_t ldb,
+                             float beta, float* C, size_t ldc,
+                             size_t MC, size_t KC, size_t NC,
+                             int thread_count, XK_ParallelAxis axis,
+                             XK_Workspace& ws, int* actual_thread_count,
+                             bool use_asm_kernel);
+
+void gemm_avx2_blis_blas_f64(XK_Transpose trans_a, XK_Transpose trans_b,
+                             size_t M, size_t N, size_t K,
+                             double alpha, const double* A, size_t lda,
+                             const double* B, size_t ldb,
+                             double beta, double* C, size_t ldc,
+                             size_t MC, size_t KC, size_t NC,
+                             int thread_count, XK_ParallelAxis axis,
+                             XK_Workspace& ws, int* actual_thread_count,
+                             bool use_asm_kernel = false);
+
 void gemm_avx2_blis_f64(const double* A, const double* B, double* C,
                         size_t M, size_t K, size_t N,
                         size_t MC, size_t KC, size_t NC,
-                        XK_Workspace& ws);
+                        XK_Workspace& ws,
+                        bool use_asm_kernel = false);
 
 void gemm_avx2_blis_f64_omp(const double* A, const double* B, double* C,
                             size_t M, size_t K, size_t N,
                             size_t MC, size_t KC, size_t NC,
                             int thread_count, XK_ParallelAxis axis,
-                            XK_Workspace& ws, int* actual_thread_count);
+                            XK_Workspace& ws, int* actual_thread_count,
+                            bool use_asm_kernel = false);
 
 }  // namespace xk_internal
 

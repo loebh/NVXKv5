@@ -13,7 +13,9 @@
 #include <vector>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 
@@ -342,38 +344,51 @@ XK_HardwareProfile XK_calibrate_hardware(double budget_ms) {
                                               : 2,
                                           profile.hw.logical_threads);
         volatile int sink = 0;
-        const int iters = 40;
+        constexpr int kBatches = 9;
+        constexpr int kRepsPerBatch = 8;
         #pragma omp parallel num_threads(test_threads)
         {
             #pragma omp atomic
             sink += 1;
         }
 
-        const auto s1 = steady_clock::now();
-        for (int it = 0; it < iters; ++it) {
+        std::vector<double> call_samples_us;
+        std::vector<double> barrier_samples_us;
+        call_samples_us.reserve(kBatches);
+        barrier_samples_us.reserve(kBatches);
+
+        for (int b = 0; b < kBatches; ++b) {
+            const auto s1 = steady_clock::now();
+            for (int it = 0; it < kRepsPerBatch; ++it) {
+                #pragma omp parallel num_threads(test_threads)
+                {
+                    #pragma omp barrier
+                }
+            }
+            const auto e1 = steady_clock::now();
+            call_samples_us.push_back(
+                (duration<double>(e1 - s1).count() / static_cast<double>(kRepsPerBatch)) * 1e6);
+
+            const auto s2 = steady_clock::now();
             #pragma omp parallel num_threads(test_threads)
             {
-                #pragma omp barrier
+                for (int it = 0; it < kRepsPerBatch; ++it) {
+                    #pragma omp barrier
+                }
             }
+            const auto e2 = steady_clock::now();
+            barrier_samples_us.push_back(
+                (duration<double>(e2 - s2).count() / static_cast<double>(kRepsPerBatch)) * 1e6);
         }
-        const auto e1 = steady_clock::now();
-        const double per_call_us =
-            (duration<double>(e1 - s1).count() / static_cast<double>(iters)) * 1e6;
 
-        const auto s2 = steady_clock::now();
-        #pragma omp parallel num_threads(test_threads)
-        {
-            for (int it = 0; it < iters; ++it) {
-                #pragma omp barrier
-            }
-        }
-        const auto e2 = steady_clock::now();
-        const double per_barrier_us =
-            (duration<double>(e2 - s2).count() / static_cast<double>(iters)) * 1e6;
+        std::sort(call_samples_us.begin(), call_samples_us.end());
+        std::sort(barrier_samples_us.begin(), barrier_samples_us.end());
+        const double med_call_us = call_samples_us[kBatches / 2];
+        const double med_barrier_us = barrier_samples_us[kBatches / 2];
 
-        profile.omp_barrier_overhead_us = std::max(1.0, per_barrier_us);
+        profile.omp_barrier_overhead_us = std::max(1.0, std::min(150.0, med_barrier_us));
         profile.omp_fork_overhead_us =
-            std::max(5.0, per_call_us - profile.omp_barrier_overhead_us);
+            std::max(5.0, std::min(250.0, med_call_us - profile.omp_barrier_overhead_us));
         (void)sink;
     }
 
@@ -386,17 +401,26 @@ XK_HardwareProfile XK_calibrate_hardware(double budget_ms) {
         const int phys = profile.hw.physical_cores;
         const int logt = profile.hw.logical_threads;
 
+        // Warmup both thread counts, then measure median-of-3 interleaved samples
         XK_gemm_omp(A.data(), B.data(), C.data(), N, N, N, phys);
-        const auto sp = steady_clock::now();
-        XK_gemm_omp(A.data(), B.data(), C.data(), N, N, N, phys);
-        const auto ep = steady_clock::now();
-        const double t_phys = duration<double>(ep - sp).count();
+        XK_gemm_omp(A.data(), B.data(), C.data(), N, N, N, logt);
+        double phys_samples[3] = {0.0, 0.0, 0.0};
+        double log_samples[3] = {0.0, 0.0, 0.0};
+        for (int s = 0; s < 3; ++s) {
+            const auto sp = steady_clock::now();
+            XK_gemm_omp(A.data(), B.data(), C.data(), N, N, N, phys);
+            const auto ep = steady_clock::now();
+            phys_samples[s] = duration<double>(ep - sp).count();
 
-        XK_gemm_omp(A.data(), B.data(), C.data(), N, N, N, logt);
-        const auto sl = steady_clock::now();
-        XK_gemm_omp(A.data(), B.data(), C.data(), N, N, N, logt);
-        const auto el = steady_clock::now();
-        const double t_log = duration<double>(el - sl).count();
+            const auto sl = steady_clock::now();
+            XK_gemm_omp(A.data(), B.data(), C.data(), N, N, N, logt);
+            const auto el = steady_clock::now();
+            log_samples[s] = duration<double>(el - sl).count();
+        }
+        std::sort(phys_samples, phys_samples + 3);
+        std::sort(log_samples, log_samples + 3);
+        const double t_phys = phys_samples[1];
+        const double t_log = log_samples[1];
 
         if (t_phys > 0.0 && t_log > 0.0) {
             const double extra_ratio = (t_phys / t_log) - 1.0;
@@ -426,6 +450,7 @@ bool XK_save_hardware_profile(const XK_HardwareProfile& profile,
     out << "l3_bytes=" << profile.hw.l3_bytes << "\n";
     out << "has_avx2=" << (profile.hw.has_avx2 ? 1 : 0) << "\n";
     out << "has_fma=" << (profile.hw.has_fma ? 1 : 0) << "\n";
+    out << "has_avx512f=" << (profile.hw.has_avx512f ? 1 : 0) << "\n";
     out << "calibrated=" << (profile.calibrated ? 1 : 0) << "\n";
     out << "peak_gflops_1t=" << profile.peak_gflops_1t << "\n";
     out << "mem_bandwidth_gbs=" << profile.mem_bandwidth_gbs << "\n";
@@ -458,6 +483,7 @@ bool XK_load_hardware_profile(const std::string& path,
         else if (key == "l3_bytes") loaded.hw.l3_bytes = static_cast<size_t>(std::strtoull(val.c_str(), nullptr, 10));
         else if (key == "has_avx2") loaded.hw.has_avx2 = (val == "1");
         else if (key == "has_fma") loaded.hw.has_fma = (val == "1");
+        else if (key == "has_avx512f") loaded.hw.has_avx512f = (val == "1");
         else if (key == "calibrated") loaded.calibrated = (val == "1");
         else if (key == "peak_gflops_1t") loaded.peak_gflops_1t = std::atof(val.c_str());
         else if (key == "mem_bandwidth_gbs") loaded.mem_bandwidth_gbs = std::atof(val.c_str());
@@ -478,6 +504,11 @@ bool XK_load_hardware_profile(const std::string& path,
         !std::isfinite(loaded.smt_efficiency) ||
         loaded.smt_efficiency < 0.0 || loaded.smt_efficiency > 1.0) {
         return false;
+    }
+    const bool runtime_avx2_fma = XK_has_avx2_fma();
+    if (!runtime_avx2_fma) {
+        loaded.hw.has_avx2 = false;
+        loaded.hw.has_fma = false;
     }
     out_profile = loaded;
     return true;

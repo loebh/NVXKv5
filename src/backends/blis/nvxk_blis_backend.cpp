@@ -1,6 +1,7 @@
 #include <nvxk/blas_backend.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -10,6 +11,20 @@
 
 namespace nvxk {
 namespace blas {
+
+#if defined(NVXK_ENABLE_BLIS)
+namespace {
+rntm_t make_thread_local_rntm(int num_threads) {
+    rntm_t rntm;
+    bli_rntm_init_from_global(&rntm);
+    if (num_threads > 0) {
+        bli_rntm_set_num_threads(static_cast<dim_t>(num_threads), &rntm);
+    }
+    return rntm;
+}
+}  // namespace
+#endif
+
 
 BlisInfo query_info() {
     BlisInfo info;
@@ -43,9 +58,7 @@ bool blis_gemm_f32(XK_Layout layout, XK_Transpose trans_a, XK_Transpose trans_b,
                    int num_threads) {
 #if defined(NVXK_ENABLE_BLIS)
     bli_init_auto();
-    if (num_threads > 0) {
-        bli_thread_set_num_threads(static_cast<dim_t>(num_threads));
-    }
+    rntm_t rntm = make_thread_local_rntm(num_threads);
     const trans_t ta = (trans_a == XK_Transpose::Trans) ? BLIS_TRANSPOSE : BLIS_NO_TRANSPOSE;
     const trans_t tb = (trans_b == XK_Transpose::Trans) ? BLIS_TRANSPOSE : BLIS_NO_TRANSPOSE;
     // Zero-copy generalized stride mapping: RowMajor => (rs = ld, cs = 1), ColMajor => (rs = 1, cs = ld)
@@ -56,11 +69,11 @@ bool blis_gemm_f32(XK_Layout layout, XK_Transpose trans_a, XK_Transpose trans_b,
     const inc_t rsc = (layout == XK_Layout::RowMajor) ? static_cast<inc_t>(ldc) : 1;
     const inc_t csc = (layout == XK_Layout::RowMajor) ? 1 : static_cast<inc_t>(ldc);
 
-    bli_sgemm(ta, tb,
-              static_cast<dim_t>(M), static_cast<dim_t>(N), static_cast<dim_t>(K),
-              &alpha, const_cast<float*>(A), rsa, csa,
-              const_cast<float*>(B), rsb, csb,
-              &beta, C, rsc, csc);
+    bli_sgemm_ex(ta, tb,
+                 static_cast<dim_t>(M), static_cast<dim_t>(N), static_cast<dim_t>(K),
+                 &alpha, const_cast<float*>(A), rsa, csa,
+                 const_cast<float*>(B), rsb, csb,
+                 &beta, C, rsc, csc, nullptr, &rntm);
     return true;
 #else
     (void)layout; (void)trans_a; (void)trans_b; (void)M; (void)N; (void)K;
@@ -78,9 +91,7 @@ bool blis_gemm_f64(XK_Layout layout, XK_Transpose trans_a, XK_Transpose trans_b,
                    int num_threads) {
 #if defined(NVXK_ENABLE_BLIS)
     bli_init_auto();
-    if (num_threads > 0) {
-        bli_thread_set_num_threads(static_cast<dim_t>(num_threads));
-    }
+    rntm_t rntm = make_thread_local_rntm(num_threads);
     const trans_t ta = (trans_a == XK_Transpose::Trans) ? BLIS_TRANSPOSE : BLIS_NO_TRANSPOSE;
     const trans_t tb = (trans_b == XK_Transpose::Trans) ? BLIS_TRANSPOSE : BLIS_NO_TRANSPOSE;
     const inc_t rsa = (layout == XK_Layout::RowMajor) ? static_cast<inc_t>(lda) : 1;
@@ -90,11 +101,11 @@ bool blis_gemm_f64(XK_Layout layout, XK_Transpose trans_a, XK_Transpose trans_b,
     const inc_t rsc = (layout == XK_Layout::RowMajor) ? static_cast<inc_t>(ldc) : 1;
     const inc_t csc = (layout == XK_Layout::RowMajor) ? 1 : static_cast<inc_t>(ldc);
 
-    bli_dgemm(ta, tb,
-              static_cast<dim_t>(M), static_cast<dim_t>(N), static_cast<dim_t>(K),
-              &alpha, const_cast<double*>(A), rsa, csa,
-              const_cast<double*>(B), rsb, csb,
-              &beta, C, rsc, csc);
+    bli_dgemm_ex(ta, tb,
+                 static_cast<dim_t>(M), static_cast<dim_t>(N), static_cast<dim_t>(K),
+                 &alpha, const_cast<double*>(A), rsa, csa,
+                 const_cast<double*>(B), rsb, csb,
+                 &beta, C, rsc, csc, nullptr, &rntm);
     return true;
 #else
     (void)layout; (void)trans_a; (void)trans_b; (void)M; (void)N; (void)K;
@@ -114,6 +125,18 @@ static void syrk_fallback(bool upper, XK_Transpose trans, size_t N, size_t K,
     const size_t min_lda = (trans == XK_Transpose::NoTrans) ? K : N;
     if (K > 0 && lda < min_lda) throw std::invalid_argument("syrk: lda smaller than required inner dimension");
     if (ldc < N) throw std::invalid_argument("syrk: ldc smaller than N");
+    const T zero = static_cast<T>(0);
+    if (K == 0 || alpha == zero) {
+        for (size_t i = 0; i < N; ++i) {
+            const size_t j_start = upper ? i : 0;
+            const size_t j_end = upper ? N : (i + 1);
+            for (size_t j = j_start; j < j_end; ++j) {
+                if (beta == zero) C[i * ldc + j] = zero;
+                else if (beta != static_cast<T>(1)) C[i * ldc + j] *= beta;
+            }
+        }
+        return;
+    }
     for (size_t i = 0; i < N; ++i) {
         const size_t j_start = upper ? i : 0;
         const size_t j_end = upper ? N : (i + 1);
@@ -124,9 +147,10 @@ static void syrk_fallback(bool upper, XK_Transpose trans, size_t N, size_t K,
                 const T ajk = (trans == XK_Transpose::NoTrans) ? A[j * lda + k] : A[k * lda + j];
                 acc += static_cast<double>(aik) * static_cast<double>(ajk);
             }
-            C[i * ldc + j] = (beta == static_cast<T>(0))
-                                 ? static_cast<T>(alpha * acc)
-                                 : static_cast<T>(alpha * acc + beta * C[i * ldc + j]);
+            C[i * ldc + j] = (beta == zero)
+                                 ? static_cast<T>(static_cast<double>(alpha) * acc)
+                                 : static_cast<T>(static_cast<double>(alpha) * acc +
+                                                  static_cast<double>(beta) * static_cast<double>(C[i * ldc + j]));
         }
     }
 }
@@ -136,12 +160,12 @@ void syrk_f32(bool upper, XK_Transpose trans, size_t N, size_t K,
               float beta, float* C, size_t ldc, int num_threads) {
 #if defined(NVXK_ENABLE_BLIS)
     bli_init_auto();
-    if (num_threads > 0) bli_thread_set_num_threads(static_cast<dim_t>(num_threads));
-    bli_ssyrk(upper ? BLIS_UPPER : BLIS_LOWER,
-              (trans == XK_Transpose::Trans) ? BLIS_TRANSPOSE : BLIS_NO_TRANSPOSE,
-              static_cast<dim_t>(N), static_cast<dim_t>(K),
-              &alpha, const_cast<float*>(A), static_cast<inc_t>(lda), 1,
-              &beta, C, static_cast<inc_t>(ldc), 1);
+    rntm_t rntm = make_thread_local_rntm(num_threads);
+    bli_ssyrk_ex(upper ? BLIS_UPPER : BLIS_LOWER,
+                 (trans == XK_Transpose::Trans) ? BLIS_TRANSPOSE : BLIS_NO_TRANSPOSE,
+                 static_cast<dim_t>(N), static_cast<dim_t>(K),
+                 &alpha, const_cast<float*>(A), static_cast<inc_t>(lda), 1,
+                 &beta, C, static_cast<inc_t>(ldc), 1, nullptr, &rntm);
 #else
     (void)num_threads;
     syrk_fallback<float>(upper, trans, N, K, alpha, A, lda, beta, C, ldc);
@@ -153,12 +177,12 @@ void syrk_f64(bool upper, XK_Transpose trans, size_t N, size_t K,
               double beta, double* C, size_t ldc, int num_threads) {
 #if defined(NVXK_ENABLE_BLIS)
     bli_init_auto();
-    if (num_threads > 0) bli_thread_set_num_threads(static_cast<dim_t>(num_threads));
-    bli_dsyrk(upper ? BLIS_UPPER : BLIS_LOWER,
-              (trans == XK_Transpose::Trans) ? BLIS_TRANSPOSE : BLIS_NO_TRANSPOSE,
-              static_cast<dim_t>(N), static_cast<dim_t>(K),
-              &alpha, const_cast<double*>(A), static_cast<inc_t>(lda), 1,
-              &beta, C, static_cast<inc_t>(ldc), 1);
+    rntm_t rntm = make_thread_local_rntm(num_threads);
+    bli_dsyrk_ex(upper ? BLIS_UPPER : BLIS_LOWER,
+                 (trans == XK_Transpose::Trans) ? BLIS_TRANSPOSE : BLIS_NO_TRANSPOSE,
+                 static_cast<dim_t>(N), static_cast<dim_t>(K),
+                 &alpha, const_cast<double*>(A), static_cast<inc_t>(lda), 1,
+                 &beta, C, static_cast<inc_t>(ldc), 1, nullptr, &rntm);
 #else
     (void)num_threads;
     syrk_fallback<double>(upper, trans, N, K, alpha, A, lda, beta, C, ldc);
@@ -173,10 +197,17 @@ static void trsm_lower_left_fallback(bool unit_diag, size_t M, size_t N,
     if (L == nullptr || B == nullptr) throw std::invalid_argument("trsm: null pointer");
     if (ldl < M) throw std::invalid_argument("trsm: ldl smaller than M");
     if (ldb < N) throw std::invalid_argument("trsm: ldb smaller than N");
+    const T zero = static_cast<T>(0);
+    if (alpha == zero) {
+        for (size_t i = 0; i < M; ++i) {
+            for (size_t j = 0; j < N; ++j) B[i * ldb + j] = zero;
+        }
+        return;
+    }
     for (size_t i = 0; i < M; ++i) {
         const T diag = unit_diag ? static_cast<T>(1) : L[i * ldl + i];
-        if (!unit_diag && diag == static_cast<T>(0)) {
-            throw std::runtime_error("trsm: singular triangular matrix (zero diagonal)");
+        if (!unit_diag && (!std::isfinite(static_cast<double>(diag)) || diag == zero)) {
+            throw std::runtime_error("trsm: singular or non-finite triangular matrix diagonal");
         }
         for (size_t j = 0; j < N; ++j) {
             double rhs = static_cast<double>(alpha) * static_cast<double>(B[i * ldb + j]);
@@ -193,12 +224,12 @@ void trsm_lower_left_f32(bool unit_diag, size_t M, size_t N,
                          float* B, size_t ldb, int num_threads) {
 #if defined(NVXK_ENABLE_BLIS)
     bli_init_auto();
-    if (num_threads > 0) bli_thread_set_num_threads(static_cast<dim_t>(num_threads));
-    bli_strsm(BLIS_LEFT, BLIS_LOWER, BLIS_NO_TRANSPOSE,
-              unit_diag ? BLIS_UNIT_DIAG : BLIS_NONUNIT_DIAG,
-              static_cast<dim_t>(M), static_cast<dim_t>(N),
-              &alpha, const_cast<float*>(L), static_cast<inc_t>(ldl), 1,
-              B, static_cast<inc_t>(ldb), 1);
+    rntm_t rntm = make_thread_local_rntm(num_threads);
+    bli_strsm_ex(BLIS_LEFT, BLIS_LOWER, BLIS_NO_TRANSPOSE,
+                 unit_diag ? BLIS_UNIT_DIAG : BLIS_NONUNIT_DIAG,
+                 static_cast<dim_t>(M), static_cast<dim_t>(N),
+                 &alpha, const_cast<float*>(L), static_cast<inc_t>(ldl), 1,
+                 B, static_cast<inc_t>(ldb), 1, nullptr, &rntm);
 #else
     (void)num_threads;
     trsm_lower_left_fallback<float>(unit_diag, M, N, alpha, L, ldl, B, ldb);
@@ -210,12 +241,12 @@ void trsm_lower_left_f64(bool unit_diag, size_t M, size_t N,
                          double* B, size_t ldb, int num_threads) {
 #if defined(NVXK_ENABLE_BLIS)
     bli_init_auto();
-    if (num_threads > 0) bli_thread_set_num_threads(static_cast<dim_t>(num_threads));
-    bli_dtrsm(BLIS_LEFT, BLIS_LOWER, BLIS_NO_TRANSPOSE,
-              unit_diag ? BLIS_UNIT_DIAG : BLIS_NONUNIT_DIAG,
-              static_cast<dim_t>(M), static_cast<dim_t>(N),
-              &alpha, const_cast<double*>(L), static_cast<inc_t>(ldl), 1,
-              B, static_cast<inc_t>(ldb), 1);
+    rntm_t rntm = make_thread_local_rntm(num_threads);
+    bli_dtrsm_ex(BLIS_LEFT, BLIS_LOWER, BLIS_NO_TRANSPOSE,
+                 unit_diag ? BLIS_UNIT_DIAG : BLIS_NONUNIT_DIAG,
+                 static_cast<dim_t>(M), static_cast<dim_t>(N),
+                 &alpha, const_cast<double*>(L), static_cast<inc_t>(ldl), 1,
+                 B, static_cast<inc_t>(ldb), 1, nullptr, &rntm);
 #else
     (void)num_threads;
     trsm_lower_left_fallback<double>(unit_diag, M, N, alpha, L, ldl, B, ldb);

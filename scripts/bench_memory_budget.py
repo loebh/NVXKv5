@@ -73,15 +73,17 @@ os.makedirs("results", exist_ok=True)
 with open("build/bench_budget.cpp", "w") as f:
     f.write(SRC)
 
+exe_path = "build/bench_budget.exe" if os.name == "nt" else "build/bench_budget"
 cmd = [
-    "g++", "-std=c++11", "-O3", "-fopenmp", "-Iinclude",
+    "g++", "-std=c++17", "-O3", "-fopenmp", "-Iinclude", "-Isrc",
     "build/bench_budget.cpp",
     "src/nvxk_api.cpp", "src/nvxk_hw.cpp", "src/nvxk_kernels_avx2.cpp",
     "src/nvxk_kernels_scalar.cpp", "src/nvxk_planner.cpp", "src/nvxk_workspace.cpp",
-    "-o", "build/bench_budget.exe"
+    "src/topology/nvxk_topology.cpp",
+    "-pthread", "-lm", "-o", exe_path
 ]
 subprocess.run(cmd, check=True)
-res = subprocess.run(["./build/bench_budget.exe"], capture_output=True, text=True, check=True)
+res = subprocess.run(["./" + exe_path], capture_output=True, text=True, check=True)
 print(res.stdout)
 with open("results/memory_budget_tradeoff.csv", "w") as f:
     f.write(res.stdout)

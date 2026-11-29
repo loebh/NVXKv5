@@ -24,3 +24,10 @@ __pycache__/
 nvxk.txt
 NVXK_final/
 NVXK_final.zip
+
+# Local installer logs & sanitizers
+InstallationLog.txt
+*-san
+dist_portable/
+*.patch
+nvxk_*.xml

@@ -18,6 +18,13 @@
 #endif
 
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <malloc.h>
 #elif defined(__linux__)
 #include <pthread.h>
@@ -46,7 +53,7 @@ TopologyInfo discover_native_fallback() {
     info.smt_ratio = static_cast<double>(info.logical_pus) /
                      static_cast<double>(info.physical_cores);
     info.numa_supported = false;
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
     info.affinity_supported = true;
 #else
     info.affinity_supported = false;
@@ -68,15 +75,32 @@ TopologyInfo discover_native_fallback() {
 }
 
 #if defined(NVXK_ENABLE_HWLOC)
-bool discover_with_hwloc_raw(TopologyInfo& out) {
+struct CachedHwlocHandle {
     hwloc_topology_t topo = nullptr;
-    if (hwloc_topology_init(&topo) != 0) {
-        return false;
+    bool valid = false;
+    CachedHwlocHandle() {
+        if (hwloc_topology_init(&topo) == 0) {
+            if (hwloc_topology_load(topo) == 0) {
+                valid = true;
+            } else {
+                hwloc_topology_destroy(topo);
+                topo = nullptr;
+            }
+        }
     }
-    if (hwloc_topology_load(topo) != 0) {
-        hwloc_topology_destroy(topo);
-        return false;
+    ~CachedHwlocHandle() {
+        if (topo) hwloc_topology_destroy(topo);
     }
+};
+
+static hwloc_topology_t get_cached_hwloc_handle() {
+    static CachedHwlocHandle handle;
+    return handle.valid ? handle.topo : nullptr;
+}
+
+bool discover_with_hwloc_raw(TopologyInfo& out) {
+    hwloc_topology_t topo = get_cached_hwloc_handle();
+    if (!topo) return false;
 
     out = TopologyInfo();
     out.hwloc_compiled = true;
@@ -154,7 +178,6 @@ bool discover_with_hwloc_raw(TopologyInfo& out) {
         }
     }
 
-    hwloc_topology_destroy(topo);
     return true;
 }
 #endif
@@ -198,6 +221,15 @@ const TopologyInfo& cached_topology() {
     return info;
 }
 
+#if defined(NVXK_ENABLE_HWLOC)
+namespace {
+// Reuse the single process-wide cached hwloc topology handle (no duplicate init/load).
+hwloc_topology_t shared_hwloc_topology() {
+    return get_cached_hwloc_handle();
+}
+}  // namespace
+#endif
+
 bool pin_current_thread_to_core(int core_index) noexcept {
     if (core_index < 0) return false;
     const TopologyInfo& info = cached_topology();
@@ -208,29 +240,29 @@ bool pin_current_thread_to_core(int core_index) noexcept {
         static_cast<size_t>(core_index) % info.physical_core_os_ids.size()];
 
 #if defined(NVXK_ENABLE_HWLOC)
-    if (info.hwloc_active) {
-        hwloc_topology_t topo = nullptr;
-        if (hwloc_topology_init(&topo) == 0 && hwloc_topology_load(topo) == 0) {
-            hwloc_cpuset_t set = hwloc_bitmap_alloc();
-            bool ok = false;
-            if (set) {
-                hwloc_bitmap_only(set, static_cast<unsigned>(os_id));
-                ok = (hwloc_set_cpubind(topo, set, HWLOC_CPUBIND_THREAD) == 0);
-                hwloc_bitmap_free(set);
-            }
-            hwloc_topology_destroy(topo);
-            if (ok) return true;
-        } else if (topo) {
-            hwloc_topology_destroy(topo);
+    hwloc_topology_t topo = shared_hwloc_topology();
+    if (info.hwloc_active && topo) {
+        hwloc_cpuset_t set = hwloc_bitmap_alloc();
+        bool ok = false;
+        if (set) {
+            hwloc_bitmap_only(set, static_cast<unsigned>(os_id));
+            ok = (hwloc_set_cpubind(topo, set, HWLOC_CPUBIND_THREAD) == 0);
+            hwloc_bitmap_free(set);
         }
+        if (ok) return true;
     }
 #endif
 
 #if defined(__linux__)
+    if (os_id < 0 || os_id >= CPU_SETSIZE) return false;
     cpu_set_t cpuset;
     CPU_ZERO(&cpuset);
     CPU_SET(os_id, &cpuset);
     return pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset) == 0;
+#elif defined(_WIN32)
+    if (os_id < 0 || os_id >= static_cast<int>(sizeof(DWORD_PTR) * 8)) return false;
+    const DWORD_PTR mask = static_cast<DWORD_PTR>(1ULL << static_cast<unsigned>(os_id));
+    return SetThreadAffinityMask(GetCurrentThread(), mask) != 0;
 #else
     (void)os_id;
     return false;
@@ -285,8 +317,8 @@ void* alloc_numa_aligned(size_t bytes, size_t alignment, int numa_node) noexcept
 #if defined(NVXK_ENABLE_HWLOC)
     const TopologyInfo& info = cached_topology();
     if (info.hwloc_active && info.numa_supported && numa_node >= 0 && numa_node < info.numa_nodes) {
-        hwloc_topology_t topo = nullptr;
-        if (hwloc_topology_init(&topo) == 0 && hwloc_topology_load(topo) == 0) {
+        hwloc_topology_t topo = shared_hwloc_topology();
+        if (topo) {
             hwloc_obj_t node_obj = hwloc_get_obj_by_type(topo, HWLOC_OBJ_NUMANODE,
                                                          static_cast<unsigned>(numa_node));
             void* ptr = nullptr;
@@ -294,24 +326,16 @@ void* alloc_numa_aligned(size_t bytes, size_t alignment, int numa_node) noexcept
                 ptr = hwloc_alloc_membind(topo, bytes, node_obj->nodeset,
                                           HWLOC_MEMBIND_BIND, HWLOC_MEMBIND_BYNODESET);
             }
-            hwloc_topology_destroy(topo);
             if (ptr) {
                 try {
                     std::lock_guard<std::mutex> lock(hwloc_alloc_mutex());
                     hwloc_alloc_ptrs().insert(ptr);
                 } catch (...) {
-                    // If tracking fails, free via hwloc and fall back to standard aligned alloc
-                    hwloc_topology_t t2 = nullptr;
-                    if (hwloc_topology_init(&t2) == 0 && hwloc_topology_load(t2) == 0) {
-                        hwloc_free(t2, ptr, bytes);
-                        hwloc_topology_destroy(t2);
-                    }
+                    hwloc_free(topo, ptr, bytes);
                     ptr = nullptr;
                 }
                 if (ptr) return ptr;
             }
-        } else if (topo) {
-            hwloc_topology_destroy(topo);
         }
     }
 #else
@@ -340,13 +364,10 @@ void free_numa_aligned(void* ptr, size_t bytes) noexcept {
         }
     }
     if (allocated_by_hwloc) {
-        hwloc_topology_t topo = nullptr;
-        if (hwloc_topology_init(&topo) == 0 && hwloc_topology_load(topo) == 0) {
+        hwloc_topology_t topo = shared_hwloc_topology();
+        if (topo) {
             hwloc_free(topo, ptr, bytes);
-            hwloc_topology_destroy(topo);
             return;
-        } else if (topo) {
-            hwloc_topology_destroy(topo);
         }
     }
 #endif

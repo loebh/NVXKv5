@@ -1,4 +1,5 @@
 #include "cpu_diagnostics.hpp"
+#include <nvxk/simd.hpp>
 #include <algorithm>
 #include <chrono>
 #include <fstream>
@@ -12,7 +13,9 @@
 #endif
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <psapi.h>
 #endif
@@ -137,18 +140,25 @@ SystemTelemetrySnapshot sample_system_telemetry() {
         }
         const auto cur_now = std::chrono::steady_clock::now();
         const double win_ms = std::chrono::duration<double, std::milli>(cur_now - prev_time).count();
-        const uint64_t d_total = cur_agg.total - prev_agg.total;
-        const uint64_t d_idle = cur_agg.idle - prev_agg.idle;
+        const uint64_t d_total = (cur_agg.total >= prev_agg.total) ? (cur_agg.total - prev_agg.total) : 0ULL;
+        const uint64_t d_idle = (cur_agg.idle >= prev_agg.idle) ? (cur_agg.idle - prev_agg.idle) : 0ULL;
         if (d_total > 0) {
+            const uint64_t d_busy = (d_total >= d_idle) ? (d_total - d_idle) : 0ULL;
             snap.cpu_util_available = true;
-            snap.cpu_util_percent = 100.0 * static_cast<double>(d_total - d_idle) / static_cast<double>(d_total);
+            snap.cpu_util_percent = std::clamp(
+                100.0 * static_cast<double>(d_busy) / static_cast<double>(d_total), 0.0, 100.0);
             snap.sampling_window_ms = win_ms;
         }
         if (cur_cores.size() == prev_cores.size()) {
             for (size_t i = 0; i < cur_cores.size(); ++i) {
-                const uint64_t dt = cur_cores[i].total - prev_cores[i].total;
-                const uint64_t di = cur_cores[i].idle - prev_cores[i].idle;
-                const double pct = (dt > 0) ? (100.0 * static_cast<double>(dt - di) / static_cast<double>(dt)) : 0.0;
+                const uint64_t dt = (cur_cores[i].total >= prev_cores[i].total)
+                                        ? (cur_cores[i].total - prev_cores[i].total) : 0ULL;
+                const uint64_t di = (cur_cores[i].idle >= prev_cores[i].idle)
+                                        ? (cur_cores[i].idle - prev_cores[i].idle) : 0ULL;
+                const uint64_t db = (dt >= di) ? (dt - di) : 0ULL;
+                const double pct = (dt > 0)
+                    ? std::clamp(100.0 * static_cast<double>(db) / static_cast<double>(dt), 0.0, 100.0)
+                    : 0.0;
                 snap.per_core_util_percent.push_back(pct);
             }
         }
@@ -190,15 +200,78 @@ SystemTelemetrySnapshot sample_system_telemetry() {
             has_prev = true;
         }
         const auto now = std::chrono::steady_clock::now();
-        const ULONGLONG di = ci - prev_idle;
-        const ULONGLONG dt = (ck - prev_kern) + (cu - prev_user);
+        const ULONGLONG di = (ci >= prev_idle) ? (ci - prev_idle) : 0ULL;
+        const ULONGLONG dk = (ck >= prev_kern) ? (ck - prev_kern) : 0ULL;
+        const ULONGLONG du = (cu >= prev_user) ? (cu - prev_user) : 0ULL;
+        const ULONGLONG dt = dk + du;
         if (dt > 0) {
+            const ULONGLONG db = (dt >= di) ? (dt - di) : 0ULL;
             snap.cpu_util_available = true;
-            snap.cpu_util_percent = 100.0 * static_cast<double>(dt - di) / static_cast<double>(dt);
+            snap.cpu_util_percent = std::clamp(
+                100.0 * static_cast<double>(db) / static_cast<double>(dt), 0.0, 100.0);
             snap.sampling_window_ms = std::chrono::duration<double, std::milli>(now - prev_time).count();
         }
         prev_idle = ci; prev_kern = ck; prev_user = cu;
         prev_time = now;
+    }
+
+    // Per-logical-core utilization via NtQuerySystemInformation(SystemProcessorPerformanceInformation = 8)
+    struct WinSysProcPerfInfo {
+        LARGE_INTEGER IdleTime;
+        LARGE_INTEGER KernelTime;
+        LARGE_INTEGER UserTime;
+        LARGE_INTEGER DpcTime;
+        LARGE_INTEGER InterruptTime;
+        ULONG InterruptCount;
+    };
+    using NtQuerySysInfoFn = LONG(WINAPI*)(ULONG, PVOID, ULONG, PULONG);
+    static NtQuerySysInfoFn nt_query_sys_info = []() -> NtQuerySysInfoFn {
+        HMODULE h = GetModuleHandleA("ntdll.dll");
+        return h ? reinterpret_cast<NtQuerySysInfoFn>(GetProcAddress(h, "NtQuerySystemInformation")) : nullptr;
+    }();
+    static std::vector<WinSysProcPerfInfo> prev_win_cores;
+    if (nt_query_sys_info != nullptr) {
+        SYSTEM_INFO si{};
+        GetSystemInfo(&si);
+        const ULONG ncpu = std::min<ULONG>(std::max<ULONG>(1, si.dwNumberOfProcessors), 256);
+        std::vector<WinSysProcPerfInfo> cur_cores(ncpu);
+        ULONG ret_len = 0;
+        const LONG status = nt_query_sys_info(
+            8 /* SystemProcessorPerformanceInformation */,
+            cur_cores.data(),
+            static_cast<ULONG>(cur_cores.size() * sizeof(WinSysProcPerfInfo)),
+            &ret_len);
+        if (status == 0 && ret_len >= sizeof(WinSysProcPerfInfo)) {
+            const size_t got_cores = std::min(cur_cores.size(), static_cast<size_t>(ret_len / sizeof(WinSysProcPerfInfo)));
+            cur_cores.resize(got_cores);
+            if (prev_win_cores.size() != got_cores) {
+                prev_win_cores = cur_cores;
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                nt_query_sys_info(8, cur_cores.data(),
+                                  static_cast<ULONG>(cur_cores.size() * sizeof(WinSysProcPerfInfo)),
+                                  &ret_len);
+            }
+            snap.per_core_util_percent.reserve(got_cores);
+            for (size_t c = 0; c < got_cores; ++c) {
+                const ULONGLONG pi = static_cast<ULONGLONG>(prev_win_cores[c].IdleTime.QuadPart);
+                const ULONGLONG pk = static_cast<ULONGLONG>(prev_win_cores[c].KernelTime.QuadPart);
+                const ULONGLONG pu = static_cast<ULONGLONG>(prev_win_cores[c].UserTime.QuadPart);
+                const ULONGLONG ci_c = static_cast<ULONGLONG>(cur_cores[c].IdleTime.QuadPart);
+                const ULONGLONG ck_c = static_cast<ULONGLONG>(cur_cores[c].KernelTime.QuadPart);
+                const ULONGLONG cu_c = static_cast<ULONGLONG>(cur_cores[c].UserTime.QuadPart);
+                const ULONGLONG di_c = (ci_c >= pi) ? (ci_c - pi) : 0ULL;
+                const ULONGLONG dk_c = (ck_c >= pk) ? (ck_c - pk) : 0ULL;
+                const ULONGLONG du_c = (cu_c >= pu) ? (cu_c - pu) : 0ULL;
+                const ULONGLONG dt_c = dk_c + du_c;
+                double pct = 0.0;
+                if (dt_c > 0) {
+                    const ULONGLONG db_c = (dt_c >= di_c) ? (dt_c - di_c) : 0ULL;
+                    pct = std::clamp(100.0 * static_cast<double>(db_c) / static_cast<double>(dt_c), 0.0, 100.0);
+                }
+                snap.per_core_util_percent.push_back(pct);
+            }
+            prev_win_cores = cur_cores;
+        }
     }
 #endif
     return snap;
@@ -232,7 +305,11 @@ DiagnosticsReport collect_diagnostics_report() {
     rep.compiler_name = "Unknown Compiler";
 #endif
 
+#if defined(_MSVC_LANG) && _MSVC_LANG > __cplusplus
+    rep.cpp_standard = "C++" + std::to_string(_MSVC_LANG / 100 % 100);
+#else
     rep.cpp_standard = "C++" + std::to_string(__cplusplus / 100 % 100);
+#endif
 
 #if defined(_OPENMP)
     rep.openmp_enabled = true;
@@ -299,14 +376,21 @@ DiagnosticsReport collect_diagnostics_report() {
         "Explicit ymm4..ymm15 accumulator allocation, 4x K-unrolled"
     });
 
+    const auto simd_info = nvxk::simd::query_info();
+    const bool hwy_compiled = simd_info.highway_compiled;
+    const bool hwy_avx512_active = hwy_compiled &&
+        (simd_info.lanes_f32 >= 16 || simd_info.active_target.find("AVX3") != std::string::npos);
     rep.isa_matrix.push_back({
-        "AVX-512F (512-bit SIMD)",
+        "AVX-512F (Highway Vector/AI)",
         rep.profile.hw.has_avx512f,
         compiler_x86_gnu,
-        false,
-        false,
-        false,
-        "Not implemented in NVXK v2 (intentionally scoped to AVX2+FMA for i7-7700 parity)"
+        hwy_compiled,
+        hwy_avx512_active,
+        hwy_avx512_active && (is_feature_executed("AVX512F_HWY") || nvxk::simd::avx512_executed()),
+        hwy_avx512_active
+            ? ("Đang kích hoạt trong Highway v5 Vector/AI (" + simd_info.active_target + ", " +
+               std::to_string(simd_info.lanes_f32) + " làn f32); lõi GEMM dùng AVX2+FMA tương thích rộng CPU phổ thông")
+            : "Biên dịch đa đích Google Highway (lõi GEMM dùng AVX2+FMA tương thích rộng CPU phổ thông)"
     });
 
     rep.isa_matrix.push_back({

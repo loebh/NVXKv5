@@ -249,10 +249,19 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
          (workload.manual_mc == 0 && workload.manual_kc == 0 &&
           workload.manual_nc == 0 && workload.manual_axis != XK_ParallelAxis::AxisM));
 
+    const bool use_thin_n =
+        !use_thin_m && use_avx2 && (eb == sizeof(float)) &&
+        (N >= 1 && N <= 4) && (M >= 16) && (K >= 8) &&
+        (workload.mode == XK_ExecMode::Auto ||
+         (workload.manual_mc == 0 && workload.manual_kc == 0 &&
+          workload.manual_nc == 0 && workload.manual_axis != XK_ParallelAxis::AxisN));
+
     if (!use_avx2) {
         plan.kernel = XK_KernelKind::ScalarIkj;
     } else if (use_thin_m) {
         plan.kernel = XK_KernelKind::Avx2ThinM;
+    } else if (use_thin_n) {
+        plan.kernel = XK_KernelKind::Avx2ThinN;
     } else if (workload.prefer_asm_kernel && eb == sizeof(float) &&
                XK_has_avx2_asm_kernel()) {
         plan.kernel = XK_KernelKind::Avx2Blis6x16Asm;
@@ -297,8 +306,9 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
         mc1, kc1, nc1, smt1, clamp1);
 
     double omp1 = 0.0;
+    const bool is_thin_stream = use_thin_m || use_thin_n;
     const double t1_us = predict_time_us(M, K, N, eb, mc1, kc1, nc1, 1,
-                                         XK_ParallelAxis::None, use_thin_m,
+                                         XK_ParallelAxis::None, is_thin_stream,
                                          profile, omp1);
 
     int best_t = candidates[0];
@@ -336,14 +346,17 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
         const XK_ParallelAxis axis =
             use_thin_m
                 ? ((t > 1) ? XK_ParallelAxis::AxisN : XK_ParallelAxis::None)
-                : choose_axis(M, N, eb, t, workload.manual_axis);
+                : (use_thin_n
+                       ? ((t > 1) ? XK_ParallelAxis::AxisM : XK_ParallelAxis::None)
+                       : choose_axis(M, N, eb, t, workload.manual_axis));
         double omp_us = 0.0;
         const double pred_us =
-            predict_time_us(M, K, N, eb, mc, kc, nc, t, axis, use_thin_m,
+            predict_time_us(M, K, N, eb, mc, kc, nc, t, axis, is_thin_stream,
                             profile, omp_us);
 
-        // Require >= 25% predicted speedup over 1T before spawning threads in Auto mode
-        if (workload.mode == XK_ExecMode::Auto && t > 1 && pred_us > t1_us / 1.25) {
+        // Require >= 15% (2-core) or >= 25% (4+ core) predicted speedup before spawning threads
+        const double min_mt_speedup = (profile.hw.physical_cores <= 2) ? 1.15 : 1.25;
+        if (workload.mode == XK_ExecMode::Auto && t > 1 && pred_us > t1_us / min_mt_speedup) {
             continue;
         }
         if (pred_us < best_time) {
@@ -372,7 +385,7 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
     plan.kc = best_kc;
     plan.nc = best_nc;
 
-    if (plan.kernel == XK_KernelKind::Avx2ThinM || plan.kernel == XK_KernelKind::ScalarIkj) {
+    if (plan.kernel == XK_KernelKind::Avx2ThinM || plan.kernel == XK_KernelKind::Avx2ThinN || plan.kernel == XK_KernelKind::ScalarIkj) {
         plan.required_workspace_bytes = 0;
     } else {
         plan.required_workspace_bytes =
@@ -388,6 +401,8 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
     const char* kernel_name = "Scalar IKJ";
     if (plan.kernel == XK_KernelKind::Avx2ThinM) {
         kernel_name = "AVX2+FMA Thin-M Streaming (0-pack)";
+    } else if (plan.kernel == XK_KernelKind::Avx2ThinN) {
+        kernel_name = "AVX2+FMA Thin-N Streaming (0-pack)";
     } else if (plan.kernel == XK_KernelKind::Avx2Blis6x16Asm) {
         kernel_name = "AVX2+FMA BLIS 6x16 (ASM)";
     } else if (plan.kernel == XK_KernelKind::Avx2Blis6x16) {

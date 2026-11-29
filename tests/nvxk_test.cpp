@@ -682,7 +682,7 @@ void test_c_abi_v3() {
     XK_CHECK(nvxk_version_major() == NVXK_VERSION_MAJOR);
     XK_CHECK(nvxk_version_minor() == NVXK_VERSION_MINOR);
     XK_CHECK(nvxk_version_patch() == NVXK_VERSION_PATCH);
-    XK_CHECK(std::string(nvxk_version_string()) == "3.0.0");
+    XK_CHECK(std::string(nvxk_version_string()) == "5.0.0");
 
     nvxk_hw_info_t hw;
     XK_CHECK(nvxk_get_hw_info(&hw) == NVXK_OK);
@@ -815,6 +815,79 @@ int main() {
         XK_HardwareProfile loaded;
         XK_CHECK(!XK_load_hardware_profile(bad_path, loaded));
         std::remove(bad_path.c_str());
+    }
+
+    // Wave 1 Regressions (CRIT-01, CRIT-03, MED-05, MED-10)
+    {
+        // 1. Avx2ThinN differential check (N=4 and N=3)
+        for (size_t N : {size_t(4), size_t(3)}) {
+            const size_t M = 128, K = 96;
+            std::vector<float> A(M * K), B(K * N), C(M * N, 0.0f);
+            for (size_t i = 0; i < M * K; ++i) A[i] = static_cast<float>((i * 17) % 29 - 14) * 0.1f;
+            for (size_t i = 0; i < K * N; ++i) B[i] = static_cast<float>((i * 13) % 23 - 11) * 0.1f;
+            std::vector<double> ref;
+            compute_ref_f64(A, B, ref, M, K, N);
+            XK_WorkloadDesc wd(M, K, N);
+            wd.mode = XK_ExecMode::Auto;
+            int used_t = 0;
+            XK_ExecutionPlan p = XK_gemm_ex(A.data(), B.data(), C.data(), wd, nullptr, nullptr, &used_t);
+            XK_CHECK(used_t >= 1);
+            if (XK_has_avx2_fma()) XK_CHECK(p.kernel == XK_KernelKind::Avx2ThinN);
+            check_gemm_f32_close(ref, C, K);
+        }
+
+        // 2. CRIT-01: XK_gemm_blas AxisN (f32 & f64) with thin M and wide N
+        {
+            const size_t M = 4, K = 64, N = 256;
+            std::vector<float> A(M * K), B(K * N), C(M * N, 0.25f), Cref(M * N, 0.25f);
+            for (size_t i = 0; i < M * K; ++i) A[i] = static_cast<float>((i % 19) - 9) * 0.1f;
+            for (size_t i = 0; i < K * N; ++i) B[i] = static_cast<float>((i % 17) - 8) * 0.1f;
+            for (size_t i = 0; i < M; ++i) {
+                for (size_t j = 0; j < N; ++j) {
+                    double s = 0.0;
+                    for (size_t k = 0; k < K; ++k) s += static_cast<double>(A[i * K + k]) * B[k * N + j];
+                    Cref[i * N + j] = static_cast<float>(1.5 * s + 0.5 * Cref[i * N + j]);
+                }
+            }
+            XK_WorkloadDesc wd(M, K, N);
+            wd.mode = XK_ExecMode::Manual;
+            wd.manual_threads = 4;
+            wd.manual_axis = XK_ParallelAxis::AxisN;
+            int used_t = 0;
+            XK_gemm_blas(XK_Layout::RowMajor, XK_Transpose::NoTrans, XK_Transpose::NoTrans,
+                         M, N, K, 1.5f, A.data(), K, B.data(), N, 0.5f, C.data(), N,
+                         &wd, nullptr, nullptr, &used_t);
+            for (size_t i = 0; i < M * N; ++i) {
+                XK_CHECK(std::fabs(C[i] - Cref[i]) <= 1e-4f * (1.0f + std::fabs(Cref[i])));
+            }
+        }
+
+        // 3. CRIT-03: XK_gemm_blas Thin-M under tight 64 KiB budget must not throw
+        {
+            const size_t M = 4, K = 512, N = 512;
+            std::vector<float> A(M * K, 0.2f), B(K * N, 0.3f), C(M * N, 1.0f);
+            XK_Workspace ws(64 * 1024);
+            XK_WorkloadDesc wd(M, K, N);
+            wd.mode = XK_ExecMode::Auto;
+            wd.memory_budget_bytes = 64 * 1024;
+            int used_t = 0;
+            XK_gemm_blas(XK_Layout::RowMajor, XK_Transpose::NoTrans, XK_Transpose::NoTrans,
+                         M, N, K, 2.0f, A.data(), K, B.data(), N, 1.0f, C.data(), N,
+                         &wd, &ws, nullptr, &used_t);
+            XK_CHECK(ws.allocated_bytes() <= 64 * 1024);
+            XK_CHECK(std::fabs(C[0] - (2.0f * 512.0f * 0.06f + 1.0f)) < 1e-2f);
+        }
+
+        // 4. MED-05: XK_gemm_blas early return sets actual_thread_count = 1
+        {
+            std::vector<float> C(16, 2.0f);
+            int used_t = -1;
+            XK_gemm_blas(XK_Layout::RowMajor, XK_Transpose::NoTrans, XK_Transpose::NoTrans,
+                         4, 4, 0, 1.0f, nullptr, 1, nullptr, 4, 0.0f, C.data(), 4,
+                         nullptr, nullptr, nullptr, &used_t);
+            XK_CHECK(used_t == 1);
+            XK_CHECK(C[0] == 0.0f);
+        }
     }
 
     test_generalized_blas_gemm();

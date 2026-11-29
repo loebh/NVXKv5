@@ -1,4 +1,5 @@
 #include "nvxk_adapter.hpp"
+#include <nvxk/unified.hpp>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -56,6 +57,7 @@ std::string kernel_kind_to_string(XK_KernelKind kind) {
         case XK_KernelKind::Avx2Blis6x16:    return "Avx2Blis6x16";
         case XK_KernelKind::Avx2ThinM:       return "Avx2ThinM";
         case XK_KernelKind::Avx2Blis6x16Asm: return "Avx2Blis6x16Asm";
+        case XK_KernelKind::Avx2ThinN: return "Avx2ThinN";
         default:                             return "Unknown";
     }
 }
@@ -112,36 +114,29 @@ bool inspect_gemm_plan(size_t M, size_t K, size_t N,
                        XK_ExecutionPlan& out_plan,
                        std::string& out_error) {
     if (M == 0 || K == 0 || N == 0) {
-        out_error = "Matrix dimensions M, K, N must all be positive.";
+        out_error = "Dimensions M, K, N must be positive.";
         return false;
     }
-    if (M > 8192 || K > 8192 || N > 8192) {
-        out_error = "Matrix dimension exceeds workbench safety limit (8192).";
-        return false;
-    }
+    const auto rcfg = nvxk::get_runtime_config();
     const size_t eb = (precision == "f64") ? sizeof(double) : sizeof(float);
     XK_WorkloadDesc wd(M, K, N, eb);
-    wd.memory_budget_bytes = memory_budget_bytes;
-    if (backend == "auto_asm") {
-        wd.mode = XK_ExecMode::Auto;
-        wd.prefer_asm_kernel = true;
-    } else if (backend == "auto") {
-        wd.mode = XK_ExecMode::Auto;
-        wd.prefer_asm_kernel = false;
-    } else if (backend == "omp") {
+    wd.memory_budget_bytes = (memory_budget_bytes > 0) ? memory_budget_bytes : rcfg.memory_budget_bytes;
+    wd.prefer_asm_kernel = (backend == "auto_asm" || backend == "avx2_asm");
+    if (threads > 0) {
         wd.mode = XK_ExecMode::Manual;
-        wd.manual_threads = std::max(1, threads);
-        wd.prefer_asm_kernel = false;
-    } else if (backend == "avx2_asm") {
+        wd.manual_threads = (rcfg.max_threads > 0) ? std::min(threads, rcfg.max_threads) : threads;
+    } else if (rcfg.max_threads > 0) {
         wd.mode = XK_ExecMode::Manual;
-        wd.manual_threads = 1;
-        wd.prefer_asm_kernel = true;
+        wd.manual_threads = rcfg.max_threads;
     } else {
-        wd.mode = XK_ExecMode::Manual;
-        wd.manual_threads = 1;
-        wd.prefer_asm_kernel = false;
+        wd.mode = XK_ExecMode::Auto;
     }
-    const XK_HardwareProfile prof = XK_get_active_profile();
+    XK_HardwareProfile prof = XK_get_active_profile();
+    if (backend == "ikj" || backend == "naive" || backend == "scalar" ||
+        rcfg.gemm_backend == nvxk::BackendKind::Scalar) {
+        prof.hw.has_avx2 = false;
+        prof.hw.has_fma = false;
+    }
     out_plan = XK_plan_gemm(wd, prof);
     return true;
 }
@@ -343,10 +338,25 @@ MatrixRunSummary run_matrix_lab_operation(
     res.operation = operation;
     res.precision = precision;
     res.backend = backend;
+    const auto rt_cfg = nvxk::get_runtime_config();
+    const size_t eff_budget = (memory_budget_bytes > 0)
+        ? memory_budget_bytes
+        : (rt_cfg.memory_budget_bytes > 0 ? rt_cfg.memory_budget_bytes : 64 * 1024 * 1024);
+    int eff_threads = std::max(1, threads);
+    if (rt_cfg.max_threads > 0 && eff_threads > rt_cfg.max_threads) {
+        eff_threads = rt_cfg.max_threads;
+    }
+    std::string eff_backend = backend;
+    if ((eff_backend == "auto" || eff_backend == "auto_asm") && rt_cfg.gemm_backend != nvxk::BackendKind::Auto) {
+        if (rt_cfg.gemm_backend == nvxk::BackendKind::Scalar) eff_backend = "ikj";
+        else if (rt_cfg.gemm_backend == nvxk::BackendKind::NvxkNative) eff_backend = "auto";
+        else if (rt_cfg.gemm_backend == nvxk::BackendKind::Blis) eff_backend = "auto";
+    }
+    res.backend = eff_backend;
     res.M = M;
     res.K = K;
     res.N = N;
-    res.threads_requested = std::max(1, threads);
+    res.threads_requested = eff_threads;
 
     if (M == 0 || N == 0 || (operation == "gemm" && K == 0)) {
         res.error_message = "Dimensions must be positive integers.";
@@ -371,7 +381,8 @@ MatrixRunSummary run_matrix_lab_operation(
                     c.data()[i] = 0.0;
                 }
                 const auto t0 = std::chrono::steady_clock::now();
-                vector_add_avx2(a.data(), b.data(), c.data(), len);
+                const bool force_scalar_vec = (eff_backend == "scalar" || eff_backend == "ikj" || eff_backend == "naive" || rt_cfg.vector_backend == nvxk::BackendKind::Scalar);
+                if (force_scalar_vec) { for (size_t i = 0; i < len; ++i) c.data()[i] = a.data()[i] + b.data()[i]; } else { vector_add_avx2(a.data(), b.data(), c.data(), len); }
                 const auto t1 = std::chrono::steady_clock::now();
                 const double sec = std::chrono::duration<double>(t1 - t0).count();
                 res.elapsed_ms = sec * 1e3;
@@ -404,7 +415,8 @@ MatrixRunSummary run_matrix_lab_operation(
                     c.data()[i] = 0.0f;
                 }
                 const auto t0 = std::chrono::steady_clock::now();
-                vector_add_avx2(a.data(), b.data(), c.data(), len);
+                const bool force_scalar_vec = (eff_backend == "scalar" || eff_backend == "ikj" || eff_backend == "naive" || rt_cfg.vector_backend == nvxk::BackendKind::Scalar);
+                if (force_scalar_vec) { for (size_t i = 0; i < len; ++i) c.data()[i] = a.data()[i] + b.data()[i]; } else { vector_add_avx2(a.data(), b.data(), c.data(), len); }
                 const auto t1 = std::chrono::steady_clock::now();
                 const double sec = std::chrono::duration<double>(t1 - t0).count();
                 res.elapsed_ms = sec * 1e3;
@@ -468,8 +480,42 @@ MatrixRunSummary run_matrix_lab_operation(
                 res.validation.executed = true;
                 res.validation.passed = true;
                 res.validation.precision = "i32_i64";
-                res.validation.reference_backend = "exact_int64";
+                res.validation.reference_backend = "independent_exact_int64";
                 res.validation.M = M; res.validation.K = K; res.validation.N = N;
+                res.validation.abs_tol = 0.0;
+                res.validation.rel_tol = 0.0;
+                double max_abs = 0.0, sq_err = 0.0;
+                const size_t hm_r = std::min<size_t>(M, 16);
+                const size_t hm_c = std::min<size_t>(N, 16);
+                res.validation.heatmap_rows = hm_r;
+                res.validation.heatmap_cols = hm_c;
+                res.validation.error_heatmap.assign(hm_r * hm_c, 0.0);
+                for (size_t i = 0; i < M; ++i) {
+                    const size_t bi = (i * hm_r) / M;
+                    for (size_t j = 0; j < N; ++j) {
+                        int64_t ref = 0;
+                        for (size_t k = 0; k < K; ++k) {
+                            ref += static_cast<int64_t>(A.data()[i * K + k]) *
+                                   static_cast<int64_t>(B.data()[k * N + j]);
+                        }
+                        const int64_t got = C.data()[i * N + j];
+                        const double diff = std::fabs(static_cast<double>(ref - got));
+                        if (diff > max_abs) max_abs = diff;
+                        const double rel = diff / std::max(1.0, std::fabs(static_cast<double>(ref)));
+                        if (rel > res.validation.max_rel_error) res.validation.max_rel_error = rel;
+                        sq_err += diff * diff;
+                        const size_t bj = (j * hm_c) / N;
+                        if (diff > res.validation.error_heatmap[bi * hm_c + bj]) {
+                            res.validation.error_heatmap[bi * hm_c + bj] = diff;
+                        }
+                        if (ref != got) res.validation.passed = false;
+                    }
+                }
+                res.validation.max_abs_error = max_abs;
+                res.validation.rmse = std::sqrt(sq_err / static_cast<double>(std::max<size_t>(1, M * N)));
+                if (!res.validation.passed) {
+                    res.validation.failure_detail = "Integer mismatch detected vs independent int64 reference.";
+                }
             }
             res.success = true;
             return res;
@@ -483,21 +529,21 @@ MatrixRunSummary run_matrix_lab_operation(
             for (size_t i = 0; i < K * N; ++i) {
                 B.data()[i] = (custom_B && i < custom_B->size()) ? (*custom_B)[i] : dist(rng);
             }
-            XK_Workspace ws(memory_budget_bytes > 0 ? memory_budget_bytes : 64 * 1024 * 1024);
+            XK_Workspace ws(eff_budget);
             int used_t = 1;
             const auto t0 = std::chrono::steady_clock::now();
-            if (backend == "naive") {
+            if (eff_backend == "naive") {
                 XK_gemm_naive(A.data(), B.data(), C.data(), M, K, N);
-            } else if (backend == "ikj") {
+            } else if (eff_backend == "ikj") {
                 XK_gemm_ikj(A.data(), B.data(), C.data(), M, K, N);
-            } else if (backend == "avx2") {
+            } else if (eff_backend == "avx2") {
                 XK_gemm_avx2(A.data(), B.data(), C.data(), M, K, N);
             } else {
                 XK_WorkloadDesc wd(M, K, N, sizeof(double));
-                wd.memory_budget_bytes = memory_budget_bytes;
-                if (backend == "omp") {
+                wd.memory_budget_bytes = eff_budget;
+                if (eff_backend == "omp" || rt_cfg.max_threads > 0) {
                     wd.mode = XK_ExecMode::Manual;
-                    wd.manual_threads = res.threads_requested;
+                    wd.manual_threads = (eff_backend == "omp") ? res.threads_requested : rt_cfg.max_threads;
                 } else {
                     wd.mode = XK_ExecMode::Auto;
                 }
@@ -531,26 +577,31 @@ MatrixRunSummary run_matrix_lab_operation(
         for (size_t i = 0; i < K * N; ++i) {
             B.data()[i] = static_cast<float>((custom_B && i < custom_B->size()) ? (*custom_B)[i] : dist(rng));
         }
-        XK_Workspace ws(memory_budget_bytes > 0 ? memory_budget_bytes : 64 * 1024 * 1024);
+        XK_Workspace ws(eff_budget);
         int used_t = 1;
         const auto t0 = std::chrono::steady_clock::now();
-        if (backend == "naive") {
+        if (eff_backend == "naive") {
             XK_gemm_naive(A.data(), B.data(), C.data(), M, K, N);
-        } else if (backend == "ikj") {
+        } else if (eff_backend == "ikj") {
             XK_gemm_ikj(A.data(), B.data(), C.data(), M, K, N);
-        } else if (backend == "blocked") {
+        } else if (eff_backend == "blocked") {
             XK_gemm_blocked(A.data(), B.data(), C.data(), M, K, N, 64);
-        } else if (backend == "avx2") {
+        } else if (eff_backend == "avx2") {
             XK_gemm_avx2(A.data(), B.data(), C.data(), M, K, N);
-        } else if (backend == "avx2_asm") {
+        } else if (eff_backend == "avx2_asm") {
             XK_gemm_avx2_asm(A.data(), B.data(), C.data(), M, K, N);
-        } else if (backend == "omp") {
+        } else if (eff_backend == "omp") {
             XK_gemm_omp(A.data(), B.data(), C.data(), M, K, N, res.threads_requested, &used_t);
         } else {
             XK_WorkloadDesc wd(M, K, N, sizeof(float));
-            wd.mode = XK_ExecMode::Auto;
-            wd.memory_budget_bytes = memory_budget_bytes;
-            wd.prefer_asm_kernel = (backend == "auto_asm");
+            if (rt_cfg.max_threads > 0) {
+                wd.mode = XK_ExecMode::Manual;
+                wd.manual_threads = rt_cfg.max_threads;
+            } else {
+                wd.mode = XK_ExecMode::Auto;
+            }
+            wd.memory_budget_bytes = eff_budget;
+            wd.prefer_asm_kernel = (eff_backend == "auto_asm");
             res.plan = XK_gemm_ex(A.data(), B.data(), C.data(), wd, &ws, nullptr, &used_t);
             res.has_plan = true;
             res.workspace_bytes = ws.allocated_bytes();

@@ -13,8 +13,8 @@
 // ============================================================================
 // Phase 5/6: Hardware Discovery, Workload Analysis, Planner & Workspace Types
 // ============================================================================
-// Library version constants (v3.0.0)
-#define NVXK_CPP_VERSION_MAJOR 3
+// Library version constants (v5.0.0)
+#define NVXK_CPP_VERSION_MAJOR 5
 #define NVXK_CPP_VERSION_MINOR 0
 #define NVXK_CPP_VERSION_PATCH 0
 
@@ -44,7 +44,8 @@ enum class XK_KernelKind {
     ScalarIkj = 0,
     Avx2Blis6x16 = 1,
     Avx2ThinM = 2,
-    Avx2Blis6x16Asm = 3
+    Avx2Blis6x16Asm = 3,
+    Avx2ThinN = 4
 };
 
 struct XK_HardwareInfo {

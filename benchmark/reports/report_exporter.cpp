@@ -92,15 +92,41 @@ std::string export_report_markdown(
     return oss.str();
 }
 
+static std::string csv_escape(const std::string& s) {
+    std::string safe = s;
+    if (!safe.empty()) {
+        const char first = safe[0];
+        if (first == '=' || first == '+' || first == '-' || first == '@' ||
+            first == '\t' || first == '\r') {
+            safe.insert(safe.begin(), '\'');
+        }
+    }
+    bool need_quotes = false;
+    for (char c : safe) {
+        if (c == ',' || c == '"' || c == '\n' || c == '\r') {
+            need_quotes = true;
+            break;
+        }
+    }
+    if (!need_quotes) return safe;
+    std::string out = "\"";
+    for (char c : safe) {
+        if (c == '"') out += "\"\"";
+        else out.push_back(c);
+    }
+    out.push_back('"');
+    return out;
+}
+
 std::string export_report_csv(const std::vector<BenchmarkResultRow>& history) {
     std::ostringstream oss;
     oss << "id,timestamp,session,function,backend,kernel,precision,M,K,N,threads_used,samples,"
         << "min_ms,median_ms,mean_ms,stddev_ms,p95_ms,p99_ms,gflops,speedup,workspace_bytes,"
         << "working_set_bytes,bandwidth_gbs,max_abs_err,max_rel_err,rmse,validation_passed\n";
     for (const auto& r : history) {
-        oss << r.id << "," << r.timestamp_iso << "," << r.session_name << ","
-            << r.function_name << "," << r.backend << "," << r.kernel_selected << ","
-            << r.precision << "," << r.M << "," << r.K << "," << r.N << ","
+        oss << r.id << "," << csv_escape(r.timestamp_iso) << "," << csv_escape(r.session_name) << ","
+            << csv_escape(r.function_name) << "," << csv_escape(r.backend) << "," << csv_escape(r.kernel_selected) << ","
+            << csv_escape(r.precision) << "," << r.M << "," << r.K << "," << r.N << ","
             << r.threads_used << "," << r.sample_count << ","
             << std::fixed << std::setprecision(6)
             << r.min_ms << "," << r.median_ms << "," << r.mean_ms << ","

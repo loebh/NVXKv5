@@ -1,3 +1,6 @@
+#include <cstdio>
+#include <fstream>
+#include <cassert>
 #include "../adapters/core_adapter/nvxk_adapter.hpp"
 #include "../benchmark/insights/insights_engine.hpp"
 #include "../benchmark/reports/report_exporter.hpp"
@@ -68,11 +71,12 @@ int main() {
     auto ires = engine.run_matrix_lab("gemm", "i32_i64", "ikj", 8, 8, 8, 1, 0, 42, true);
     WB_CHECK(ires.success && ires.validation.passed);
 
-    // 6. Test Async Benchmark Runner + Concurrency Guard + Insights + Reports
+    // 6. Test Async Benchmark Runner + Thread Scaling Sweep + Concurrency Guard + Insights + Reports
     BenchmarkConfig cfg;
     cfg.M = 128; cfg.K = 128; cfg.N = 128;
     cfg.precision = "f32";
     cfg.backends = {"ikj", "avx2", "auto_asm"};
+    cfg.thread_counts = {1, 2};
     cfg.runs = 3;
     cfg.measurement_mode = true;
     cfg.run_validation = true;
@@ -83,7 +87,7 @@ int main() {
     engine.wait_for_idle();
 
     auto hist = engine.get_history();
-    WB_CHECK(hist.size() >= 2);
+    WB_CHECK(hist.size() >= 3);
     for (const auto& r : hist) {
         WB_CHECK(r.gflops > 0.0);
         WB_CHECK(r.median_ms > 0.0);
@@ -106,7 +110,7 @@ int main() {
         WB_CHECK(v.executed && v.passed && v.nan_inf_count == 0);
     }
 
-    // 8. Test REST API Handler directly
+    // 8. Test REST API Handlers (Core + v5 Web-Only Telemetry, Pulse, SIMD, Config, Logs, CSV List)
     WorkbenchHttpServer srv(engine, "ui/web", "results");
     int code = 0;
     std::string ct;
@@ -114,34 +118,121 @@ int main() {
     WB_CHECK(code == 200);
     WB_CHECK(state_json.find("\"isa_matrix\"") != std::string::npos);
     WB_CHECK(state_json.find("\"insights\"") != std::string::npos);
+    WB_CHECK(state_json.find("\"version\":\"5.0.0\"") != std::string::npos);
+    WB_CHECK(state_json.find("\"unified_version\":\"5.0.0\"") != std::string::npos);
 
+    // Index HTML served cleanly
+    std::string html = srv.handle_api_request("GET", "/", "", code, ct);
+    WB_CHECK(code == 200);
+    WB_CHECK(html.find("NVXK") != std::string::npos);
+    WB_CHECK(html.find("Knowledge Center") != std::string::npos);
+
+    // Telemetry + Engine Pulse ring buffer
+    std::string tel_json = srv.handle_api_request("GET", "/api/telemetry", "", code, ct);
+    WB_CHECK(code == 200);
+    WB_CHECK(tel_json.find("\"pulse\"") != std::string::npos);
+    std::string pulse_json = srv.handle_api_request("GET", "/api/pulse/history", "", code, ct);
+    WB_CHECK(code == 200);
+    WB_CHECK(pulse_json.find("\"engine_state\"") != std::string::npos);
+
+    // Google Highway 12-kernel SIMD benchmark
+    std::string simd_json = srv.handle_api_request("POST", "/api/simd/benchmark", "{\"n\":4096,\"runs\":2}", code, ct);
+    WB_CHECK(code == 200);
+    WB_CHECK(simd_json.find("\"vec_add\"") != std::string::npos);
+    WB_CHECK(simd_json.find("\"gelu_approx\"") != std::string::npos);
+    WB_CHECK(simd_json.find("\"passed\":true") != std::string::npos);
+
+    // Live RuntimeConfig GET/POST
+    std::string cfg_post = srv.handle_api_request("POST", "/api/config",
+        "{\"gemm_backend\":\"auto\",\"vector_backend\":\"auto\",\"memory_budget_mb\":32,\"enable_trace\":false}", code, ct);
+    WB_CHECK(code == 200);
+    WB_CHECK(cfg_post.find("\"memory_budget_mb\":32") != std::string::npos);
+
+    // CSV results listing & path traversal guard
+    std::string files_json = srv.handle_api_request("GET", "/api/results/files", "", code, ct);
+    WB_CHECK(code == 200);
+    WB_CHECK(files_json.find("\"files\"") != std::string::npos);
     std::string bad_import = srv.handle_api_request("POST", "/api/benchmark/import_csv",
                                                     "{\"file\":\"../secret.csv\"}", code, ct);
     WB_CHECK(code == 400);
 
+    // 9. Generalized BLAS GEMM + /api/logs + /api/logs/clear
+    const std::string blas_req =
+        "{\"precision\":\"f32\",\"layout\":\"col\",\"trans_a\":\"N\",\"trans_b\":\"T\","
+        "\"M\":16,\"N\":12,\"K\":10,\"alpha\":1.5,\"beta\":-0.5,\"threads\":1,\"validate\":true}";
+    const std::string blas_res = srv.handle_api_request("POST", "/api/matrix_lab/blas", blas_req, code, ct);
+    WB_CHECK(code == 200);
+    WB_CHECK(blas_res.find("\"success\":true") != std::string::npos);
+    WB_CHECK(blas_res.find("\"passed\":true") != std::string::npos);
 
-    // 9. NVXK v3.0 generalized BLAS GEMM + /api/logs + version check
+    const std::string logs_res = srv.handle_api_request("GET", "/api/logs", "", code, ct);
+    WB_CHECK(code == 200);
+    WB_CHECK(logs_res.find("Generalized BLAS GEMM") != std::string::npos);
+
+    const std::string clr_res = srv.handle_api_request("POST", "/api/logs/clear", "", code, ct);
+    WB_CHECK(code == 200);
+    WB_CHECK(clr_res.find("\"ok\":true") != std::string::npos);
+
+    
+    nvxk_wb::WorkbenchEngine reg_engine;
+    nvxk_wb::WorkbenchHttpServer reg_server(reg_engine, "ui/web", "results");
+    // Regression 1 (CRIT-01): JSON parser must not confuse "trans_a":"N" with key "N"
     {
-        WorkbenchHttpServer server(engine, "ui/web", "results");
-        int code = 0;
-        std::string ct;
-        const std::string st = server.handle_api_request("GET", "/api/state", "", code, ct);
-        WB_CHECK(code == 200);
-        WB_CHECK(st.find("\"version\":\"3.0.0\"") != std::string::npos);
-
-        const std::string blas_req =
-            "{\"precision\":\"f32\",\"layout\":\"col\",\"trans_a\":\"N\",\"trans_b\":\"T\","
-            "\"M\":16,\"N\":12,\"K\":10,\"alpha\":1.5,\"beta\":-0.5,\"threads\":1,\"validate\":true}";
-        const std::string blas_res = server.handle_api_request("POST", "/api/matrix_lab/blas", blas_req, code, ct);
-        WB_CHECK(code == 200);
-        WB_CHECK(blas_res.find("\"success\":true") != std::string::npos);
-        WB_CHECK(blas_res.find("\"passed\":true") != std::string::npos);
-
-        const std::string logs_res = server.handle_api_request("GET", "/api/logs", "", code, ct);
-        WB_CHECK(code == 200);
-        WB_CHECK(logs_res.find("Generalized BLAS GEMM") != std::string::npos);
+        int code = 0; std::string ct;
+        std::string resp = reg_server.handle_api_request(
+            "POST", "/api/matrix_lab/blas",
+            R"({"precision":"f32","layout":"row","trans_a":"N","trans_b":"N","M":32,"K":32,"N":32,"alpha":1.5,"beta":-0.5,"validate":true})",
+            code, ct);
+        assert(code == 200);
+        assert(resp.find("\"ok\":true") != std::string::npos);
+        assert(resp.find("\"N\":32") != std::string::npos);
     }
 
-    std::cout << "[PASS] All NVXK Engineering Workbench C++17 integration tests succeeded.\n";
+    // Regression 2 (HIGH-01 + HIGH-05): POST /api/config affects /api/plan and reset restores defaults
+    {
+        int code = 0; std::string ct;
+        std::string r1 = reg_server.handle_api_request(
+            "POST", "/api/config",
+            R"({"gemm_backend":"scalar","vector_backend":"auto","max_threads":1,"memory_budget_mb":64,"enable_hwloc_affinity":false,"enable_trace":false})",
+            code, ct);
+        assert(code == 200);
+        std::string p1 = reg_server.handle_api_request(
+            "POST", "/api/plan",
+            R"({"M":256,"K":256,"N":256,"precision":"f32","backend":"auto_asm","threads":0,"budget_kb":65536})",
+            code, ct);
+        assert(code == 200);
+        assert(p1.find("ScalarIkj") != std::string::npos);
+        assert(p1.find("\"threads\":1") != std::string::npos);
+        std::string rr = reg_server.handle_api_request("POST", "/api/config/reset", "{}", code, ct);
+        assert(code == 200 && rr.find("\"ok\":true") != std::string::npos);
+    }
+
+    // Regression 3 (HIGH-07): i32_i64 real independent int64 verification
+    {
+        auto m = reg_engine.run_matrix_lab("gemm", "i32_i64", "auto", 16, 16, 16, 1, 64 * 1024 * 1024, 42, true);
+        assert(m.success && m.validation.executed && m.validation.passed);
+        assert(m.validation.reference_backend == "independent_exact_int64");
+        assert(m.validation.max_abs_error == 0.0);
+    }
+
+    // Regression 4 (MED-07): import_csv_results must mark high error as FAIL and not fabricate sample_count=7
+    {
+        const std::string bad_csv = "nvxk_bad_import_test.csv";
+        {
+            std::ofstream out(bad_csv);
+            out << "M,K,N,alg,req_t,used_t,min_s,med_s,mean_s,std_s,p95_s,p99_s,gflops,ws_kb,max_rel_err\n";
+            out << "64,64,64,auto,1,1,0.001,0.001,0.001,0.0001,0.0011,0.0012,5.0,64.0,0.25\n";
+        }
+        const size_t n_imp = reg_engine.import_csv_results(bad_csv, "CSV:bad");
+        std::remove(bad_csv.c_str());
+        assert(n_imp == 1);
+        auto hist = reg_engine.get_history();
+        assert(!hist.empty());
+        const auto& last = hist.back();
+        assert(last.validation.executed && !last.validation.passed);
+        assert(last.sample_count == 0);
+    }
+
+    std::cout << "[PASS] All NVXK Web Performance Engineering Workbench C++17 integration tests succeeded.\n";
     return 0;
 }

@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NVXK_VERSION_MAJOR 3
+#define NVXK_VERSION_MAJOR 5
 #define NVXK_VERSION_MINOR 0
 #define NVXK_VERSION_PATCH 0
 
@@ -39,6 +39,12 @@ extern "C" {
 #define NVXK_COL_MAJOR 1
 #define NVXK_NO_TRANS  0
 #define NVXK_TRANS     1
+
+// Triangular / symmetric flags for BLAS Level-3 C ABI (v5.0+)
+#define NVXK_LOWER     0
+#define NVXK_UPPER     1
+#define NVXK_NON_UNIT  0
+#define NVXK_UNIT      1
 
 // POD hardware capability snapshot for C/FFI callers (v3.0+)
 typedef struct nvxk_hw_info_t {
@@ -109,6 +115,35 @@ NVXK_API int nvxk_dgemm_ex(int layout, int trans_a, int trans_b,
 // Overflow-checked int32 -> int64 GEMM
 NVXK_API int nvxk_gemm_i32_i64(const int32_t* A, const int32_t* B, int64_t* C,
                                size_t M, size_t K, size_t N);
+
+// BLAS Level-3 symmetric rank-k update (RowMajor):
+//   C = alpha * op(A) * op(A)^T + beta * C (uplo: NVXK_LOWER or NVXK_UPPER)
+NVXK_API int nvxk_ssyrk(int uplo, int trans, size_t N, size_t K,
+                        float alpha, const float* A, size_t lda,
+                        float beta, float* C, size_t ldc, int threads);
+
+NVXK_API int nvxk_dsyrk(int uplo, int trans, size_t N, size_t K,
+                        double alpha, const double* A, size_t lda,
+                        double beta, double* C, size_t ldc, int threads);
+
+// BLAS Level-3 triangular solve (RowMajor, Left, Lower): L * X = alpha * B
+NVXK_API int nvxk_strsm_lower_left(int unit_diag, size_t M, size_t N,
+                                   float alpha, const float* L, size_t ldl,
+                                   float* B, size_t ldb, int threads);
+
+NVXK_API int nvxk_dtrsm_lower_left(int unit_diag, size_t M, size_t N,
+                                   double alpha, const double* L, size_t ldl,
+                                   double* B, size_t ldb, int threads);
+
+// Runtime-dispatched SIMD / AI kernels (Highway or portable scalar fallback)
+NVXK_API int nvxk_svec_add(const float* a, const float* b, float* out, size_t n);
+NVXK_API int nvxk_svec_dot(const float* a, const float* b, size_t n, float* out_dot);
+NVXK_API int nvxk_sgelu(const float* x, float* y, size_t n);
+NVXK_API int nvxk_ssoftmax(const float* x, float* y, size_t n);
+NVXK_API int nvxk_slayernorm(const float* x, float* y, size_t n, float eps,
+                             const float* gamma, const float* beta);
+NVXK_API int nvxk_sgemv(size_t M, size_t K, float alpha, const float* A, size_t lda,
+                        const float* x, float beta, float* y);
 
 // Thread-local human-readable error message from the last failed C ABI call
 NVXK_API const char* nvxk_last_error(void);

@@ -20,6 +20,7 @@ struct SimdInfo {
 };
 
 SimdInfo query_info();
+bool avx512_executed();
 
 // Portable vectorized operations (NVXK owns dispatch: Google Highway 1.4.0
 // HWY_DYNAMIC_DISPATCH when enabled & beneficial, or Scalar reference fallback).
@@ -90,10 +91,12 @@ void layernorm(const float* x, float* y, size_t n, float eps = 1e-5f,
 // Row-major GEMV: y = alpha * A(M x K) * x(K) + beta * y(M)
 void gemv(size_t M, size_t K, float alpha, const float* A, size_t lda,
           const float* x, float beta, float* y,
-          BackendKind backend = BackendKind::Auto);
+          BackendKind backend = BackendKind::Auto,
+          int max_threads_override = 0);
 void gemv(size_t M, size_t K, double alpha, const double* A, size_t lda,
           const double* x, double beta, double* y,
-          BackendKind backend = BackendKind::Auto);
+          BackendKind backend = BackendKind::Auto,
+          int max_threads_override = 0);
 
 }  // namespace simd
 }  // namespace nvxk

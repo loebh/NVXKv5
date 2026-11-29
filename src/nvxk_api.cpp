@@ -1,5 +1,7 @@
 #include "nvxk_internal.h"
 #include <nvxk_c.h>
+#include <nvxk/blas_backend.hpp>
+#include <nvxk/simd.hpp>
 #include <algorithm>
 #include <cstring>
 #include <vector>
@@ -99,6 +101,12 @@ XK_ExecutionPlan XK_gemm_ex(const float* A, const float* B, float* C,
         return plan;
     }
 
+    if (plan.kernel == XK_KernelKind::Avx2ThinN && XK_has_avx2_fma()) {
+        xk_internal::gemm_avx2_thin_n_f32(A, B, C, M, K, N, plan.threads,
+                                          actual_thread_count);
+        return plan;
+    }
+
     if ((plan.kernel == XK_KernelKind::Avx2Blis6x16 ||
          plan.kernel == XK_KernelKind::Avx2Blis6x16Asm) &&
         XK_has_avx2_fma()) {
@@ -151,14 +159,17 @@ XK_ExecutionPlan XK_gemm_f64_ex(const double* A, const double* B, double* C,
         return plan;
     }
 
-    if (plan.kernel == XK_KernelKind::Avx2Blis6x16 && XK_has_avx2_fma()) {
+    if ((plan.kernel == XK_KernelKind::Avx2Blis6x16 ||
+         plan.kernel == XK_KernelKind::Avx2Blis6x16Asm) &&
+        XK_has_avx2_fma()) {
+        const bool use_asm = eff_desc.prefer_asm_kernel && XK_has_avx2_asm_kernel();
         if (plan.threads > 1) {
             xk_internal::gemm_avx2_blis_f64_omp(
                 A, B, C, M, K, N, plan.mc, plan.kc, plan.nc,
-                plan.threads, plan.axis, ws, actual_thread_count);
+                plan.threads, plan.axis, ws, actual_thread_count, use_asm);
         } else {
             xk_internal::gemm_avx2_blis_f64(
-                A, B, C, M, K, N, plan.mc, plan.kc, plan.nc, ws);
+                A, B, C, M, K, N, plan.mc, plan.kc, plan.nc, ws, use_asm);
         }
         return plan;
     }
@@ -284,134 +295,131 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
     }
 
     // Zero-overhead fast-path: RowMajor, NoTrans, NoTrans, alpha=1, beta=0, tight ld
+    // Reuse already-computed `plan` instead of re-invoking XK_plan_gemm (ARC-01).
     if (!ta && !tb && alpha == one && beta == zero &&
         lda == K && ldb == N && ldc == N) {
         if (sizeof(T) == sizeof(float)) {
-            return XK_gemm_ex(reinterpret_cast<const float*>(A),
-                              reinterpret_cast<const float*>(B),
-                              reinterpret_cast<float*>(C),
-                              wd, workspace, profile, actual_thread_count);
+            const float* af = reinterpret_cast<const float*>(A);
+            const float* bf = reinterpret_cast<const float*>(B);
+            float* cf = reinterpret_cast<float*>(C);
+            if (plan.kernel == XK_KernelKind::Avx2ThinM && XK_has_avx2_fma()) {
+                xk_internal::gemm_avx2_thin_m_f32(af, bf, cf, M, K, N, plan.threads, actual_thread_count);
+            } else if (plan.kernel == XK_KernelKind::Avx2ThinN && XK_has_avx2_fma()) {
+                xk_internal::gemm_avx2_thin_n_f32(af, bf, cf, M, K, N, plan.threads, actual_thread_count);
+            } else if ((plan.kernel == XK_KernelKind::Avx2Blis6x16 ||
+                        plan.kernel == XK_KernelKind::Avx2Blis6x16Asm) && XK_has_avx2_fma()) {
+                const bool use_asm = (plan.kernel == XK_KernelKind::Avx2Blis6x16Asm);
+                if (plan.threads > 1) {
+                    xk_internal::gemm_avx2_blis_f32_omp(
+                        af, bf, cf, M, K, N, plan.mc, plan.kc, plan.nc,
+                        plan.threads, plan.axis, ws, actual_thread_count, use_asm);
+                } else {
+                    xk_internal::gemm_avx2_blis_f32(
+                        af, bf, cf, M, K, N, plan.mc, plan.kc, plan.nc, ws, use_asm);
+                }
+            } else {
+                xk_internal::scalar_gemm_f32(af, bf, cf, M, K, N, plan.threads, actual_thread_count);
+            }
+            return plan;
         } else {
-            return XK_gemm_f64_ex(reinterpret_cast<const double*>(A),
-                                  reinterpret_cast<const double*>(B),
-                                  reinterpret_cast<double*>(C),
-                                  wd, workspace, profile, actual_thread_count);
+            const double* ad = reinterpret_cast<const double*>(A);
+            const double* bd = reinterpret_cast<const double*>(B);
+            double* cd = reinterpret_cast<double*>(C);
+            if ((plan.kernel == XK_KernelKind::Avx2Blis6x16 ||
+                 plan.kernel == XK_KernelKind::Avx2Blis6x16Asm) && XK_has_avx2_fma()) {
+                const bool use_asm = eff_wd.prefer_asm_kernel && XK_has_avx2_asm_kernel();
+                if (plan.threads > 1) {
+                    xk_internal::gemm_avx2_blis_f64_omp(
+                        ad, bd, cd, M, K, N, plan.mc, plan.kc, plan.nc,
+                        plan.threads, plan.axis, ws, actual_thread_count, use_asm);
+                } else {
+                    xk_internal::gemm_avx2_blis_f64(
+                        ad, bd, cd, M, K, N, plan.mc, plan.kc, plan.nc, ws, use_asm);
+                }
+            } else {
+                xk_internal::scalar_gemm_f64(ad, bd, cd, M, K, N, plan.threads, actual_thread_count);
+            }
+            return plan;
         }
     }
 
-    // High-performance AVX2 BLIS path for general Trans/strided/alpha/beta when
-    // AVX2+FMA is available and workload justifies staging buffers.
-    const bool need_pack_a = ta || (lda != K);
-    const bool need_pack_b = tb || (ldb != N);
-    const bool need_stage_c = (alpha != one) || (beta != zero) || (ldc != N);
-    const double flops = 2.0 * static_cast<double>(M) * static_cast<double>(K) * static_cast<double>(N);
-
-    auto checked_add_size = [](size_t a, size_t b) -> size_t {
-        if (a > std::numeric_limits<size_t>::max() - b) {
-            return std::numeric_limits<size_t>::max();
-        }
-        return a + b;
-    };
-    size_t stage_bytes = 0;
-    if (need_pack_a) stage_bytes = checked_add_size(stage_bytes, xk_detail::checked_element_count(xk_detail::checked_element_count(M, K), sizeof(T)));
-    if (need_pack_b) stage_bytes = checked_add_size(stage_bytes, xk_detail::checked_element_count(xk_detail::checked_element_count(K, N), sizeof(T)));
-    if (need_stage_c) stage_bytes = checked_add_size(stage_bytes, xk_detail::checked_element_count(xk_detail::checked_element_count(M, N), sizeof(T)));
-
-    // Strictly honor caller/workspace memory_budget_bytes (including BLIS scratchpad).
-    const size_t total_needed_bytes = checked_add_size(stage_bytes, plan.required_workspace_bytes);
-    const size_t max_stage_bytes = (eff_wd.memory_budget_bytes > 0)
-                                       ? eff_wd.memory_budget_bytes
-                                       : static_cast<size_t>(256 * 1024 * 1024);
-
-    if (XK_has_avx2_fma() && plan.kernel != XK_KernelKind::ScalarIkj &&
-        flops >= 8192.0 && total_needed_bytes <= max_stage_bytes) {
-        std::vector<T> a_buf;
-        std::vector<T> b_buf;
-        std::vector<T> c_buf;
-
-        const T* a_ptr = A;
-        if (need_pack_a) {
-            a_buf.resize(M * K);
-            if (!ta) {
-                for (size_t i = 0; i < M; ++i) {
-                    std::memcpy(&a_buf[i * K], &A[i * lda], K * sizeof(T));
-                }
-            } else {
-                for (size_t k = 0; k < K; ++k) {
-                    const T* src = A + k * lda;
-                    for (size_t i = 0; i < M; ++i) {
-                        a_buf[i * K + k] = src[i];
-                    }
+    // Enforce workspace budget when general BLAS path uses packed BLIS kernels on Thin-M/Thin-N shapes
+    if (XK_has_avx2_fma() &&
+        (plan.kernel == XK_KernelKind::Avx2ThinM || plan.kernel == XK_KernelKind::Avx2ThinN)) {
+        const size_t mr = 6;
+        const size_t nr = (sizeof(T) == sizeof(double)) ? 8 : 16;
+        const size_t align_elems = (sizeof(T) >= 64) ? 1 : (64 / sizeof(T));
+        auto calc_ws = [&](size_t mc_v, size_t kc_v, size_t nc_v, int th) -> size_t {
+            const size_t mc_c = xk_detail::checked_round_up(std::min(M, mc_v), mr);
+            const size_t kc_c = std::min(K, kc_v);
+            const size_t nc_c = xk_detail::checked_round_up(std::min(N, nc_v), nr);
+            const size_t b_b = xk_detail::checked_element_count(
+                xk_detail::checked_element_count(kc_c, nc_c), sizeof(T));
+            const size_t a_slot = xk_detail::checked_round_up(
+                xk_detail::checked_element_count(mc_c, kc_c), align_elems);
+            const size_t a_b = xk_detail::checked_element_count(
+                xk_detail::checked_element_count(a_slot, static_cast<size_t>(std::max(1, th))), sizeof(T));
+            return (b_b > std::numeric_limits<size_t>::max() - a_b)
+                       ? std::numeric_limits<size_t>::max()
+                       : (b_b + a_b);
+        };
+        plan.kernel = (eff_wd.prefer_asm_kernel && sizeof(T) == sizeof(float) && XK_has_avx2_asm_kernel())
+                          ? XK_KernelKind::Avx2Blis6x16Asm
+                          : XK_KernelKind::Avx2Blis6x16;
+        if (eff_wd.memory_budget_bytes > 0) {
+            bool fits = true;
+            while (calc_ws(plan.mc, plan.kc, plan.nc, plan.threads) > eff_wd.memory_budget_bytes) {
+                plan.explanation.budget_clamped = true;
+                if (plan.nc > nr) {
+                    plan.nc = std::max(nr, ((plan.nc / 2) / nr) * nr);
+                } else if (plan.mc > mr) {
+                    plan.mc = std::max(mr, ((plan.mc / 2) / mr) * mr);
+                } else if (plan.kc > 16) {
+                    plan.kc = std::max(static_cast<size_t>(16), ((plan.kc / 2) / 16) * 16);
+                } else if (plan.kc > 1) {
+                    plan.kc = std::max(static_cast<size_t>(1), plan.kc / 2);
+                } else if (plan.threads > 1) {
+                    plan.threads = std::max(1, plan.threads / 2);
+                } else {
+                    fits = false;
+                    break;
                 }
             }
-            a_ptr = a_buf.data();
-        }
-
-        const T* b_ptr = B;
-        if (need_pack_b) {
-            b_buf.resize(K * N);
-            if (!tb) {
-                for (size_t k = 0; k < K; ++k) {
-                    std::memcpy(&b_buf[k * N], &B[k * ldb], N * sizeof(T));
-                }
+            if (!fits) {
+                plan.kernel = XK_KernelKind::ScalarIkj;
+                plan.required_workspace_bytes = 0;
             } else {
-                for (size_t j = 0; j < N; ++j) {
-                    const T* src = B + j * ldb;
-                    for (size_t k = 0; k < K; ++k) {
-                        b_buf[k * N + j] = src[k];
-                    }
-                }
+                plan.required_workspace_bytes = calc_ws(plan.mc, plan.kc, plan.nc, plan.threads);
             }
-            b_ptr = b_buf.data();
-        }
-
-        T* c_ptr = C;
-        if (need_stage_c) {
-            c_buf.resize(M * N);
-            c_ptr = c_buf.data();
-        }
-
-        XK_ExecutionPlan exec_plan;
-        if (sizeof(T) == sizeof(float)) {
-            exec_plan = XK_gemm_ex(reinterpret_cast<const float*>(a_ptr),
-                                   reinterpret_cast<const float*>(b_ptr),
-                                   reinterpret_cast<float*>(c_ptr),
-                                   wd, workspace, profile, actual_thread_count);
         } else {
-            exec_plan = XK_gemm_f64_ex(reinterpret_cast<const double*>(a_ptr),
-                                       reinterpret_cast<const double*>(b_ptr),
-                                       reinterpret_cast<double*>(c_ptr),
-                                       wd, workspace, profile, actual_thread_count);
+            plan.required_workspace_bytes = calc_ws(plan.mc, plan.kc, plan.nc, plan.threads);
         }
+    }
 
-        if (need_stage_c) {
-            if (beta == zero) {
-                for (size_t i = 0; i < M; ++i) {
-                    const T* src = &c_buf[i * N];
-                    T* dst = C + i * ldc;
-                    for (size_t j = 0; j < N; ++j) {
-                        dst[j] = alpha * src[j];
-                    }
-                }
-            } else if (beta == one) {
-                for (size_t i = 0; i < M; ++i) {
-                    const T* src = &c_buf[i * N];
-                    T* dst = C + i * ldc;
-                    for (size_t j = 0; j < N; ++j) {
-                        dst[j] = alpha * src[j] + dst[j];
-                    }
-                }
-            } else {
-                for (size_t i = 0; i < M; ++i) {
-                    const T* src = &c_buf[i * N];
-                    T* dst = C + i * ldc;
-                    for (size_t j = 0; j < N; ++j) {
-                        dst[j] = alpha * src[j] + beta * dst[j];
-                    }
-                }
-            }
+    // Zero-staging stride-aware AVX2+FMA BLIS path for general Trans/strided/alpha/beta:
+    // Eliminates full-matrix staging copies (0 extra heap allocation beyond XK_Workspace).
+    if (XK_has_avx2_fma() && plan.kernel != XK_KernelKind::ScalarIkj) {
+        const bool use_asm = (plan.kernel == XK_KernelKind::Avx2Blis6x16Asm) ||
+                             (eff_wd.prefer_asm_kernel && XK_has_avx2_asm_kernel());
+        if (sizeof(T) == sizeof(float)) {
+            xk_internal::gemm_avx2_blis_blas_f32(
+                trans_a, trans_b, M, N, K,
+                static_cast<float>(alpha), reinterpret_cast<const float*>(A), lda,
+                reinterpret_cast<const float*>(B), ldb,
+                static_cast<float>(beta), reinterpret_cast<float*>(C), ldc,
+                plan.mc, plan.kc, plan.nc, plan.threads, plan.axis, ws,
+                actual_thread_count, use_asm);
+        } else {
+            const bool use_asm_f64 = eff_wd.prefer_asm_kernel && XK_has_avx2_asm_kernel();
+            xk_internal::gemm_avx2_blis_blas_f64(
+                trans_a, trans_b, M, N, K,
+                static_cast<double>(alpha), reinterpret_cast<const double*>(A), lda,
+                reinterpret_cast<const double*>(B), ldb,
+                static_cast<double>(beta), reinterpret_cast<double*>(C), ldc,
+                plan.mc, plan.kc, plan.nc, plan.threads, plan.axis, ws,
+                actual_thread_count, use_asm_f64);
         }
-        return exec_plan;
+        return plan;
     }
 
     // Zero-allocation portable scalar BLAS fallback
@@ -438,7 +446,7 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
 }  // namespace
 
 const char* XK_version_string() {
-    return "3.0.0";
+    return "5.0.0";
 }
 
 XK_ExecutionPlan XK_gemm_blas(XK_Layout layout,
@@ -535,9 +543,12 @@ void XK_gemm_avx2(const float* A, const float* B, float* C,
         for (size_t i = 0; i < c_count; ++i) C[i] = 0.0f;
         return;
     }
-    xk_internal::gemm_avx2_blis_f32(
-        A, B, C, M, K, N, 120, 256, 1024,
-        xk_internal::default_thread_workspace(), false);
+    XK_Workspace& ws = xk_internal::default_thread_workspace();
+    XK_WorkloadDesc wd(M, K, N, sizeof(float));
+    wd.mode = XK_ExecMode::Manual; wd.manual_threads = 1; wd.prefer_asm_kernel = false;
+    wd.memory_budget_bytes = resolve_effective_budget(0, ws);
+    const XK_ExecutionPlan p = XK_plan_gemm(wd, XK_get_active_profile());
+    xk_internal::gemm_avx2_blis_f32(A, B, C, M, K, N, p.mc, p.kc, p.nc, ws, false);
 }
 
 void XK_gemm_avx2_asm(const float* A, const float* B, float* C,
@@ -554,9 +565,12 @@ void XK_gemm_avx2_asm(const float* A, const float* B, float* C,
         for (size_t i = 0; i < c_count; ++i) C[i] = 0.0f;
         return;
     }
-    xk_internal::gemm_avx2_blis_f32(
-        A, B, C, M, K, N, 120, 256, 1024,
-        xk_internal::default_thread_workspace(), true);
+    XK_Workspace& ws = xk_internal::default_thread_workspace();
+    XK_WorkloadDesc wd(M, K, N, sizeof(float));
+    wd.mode = XK_ExecMode::Manual; wd.manual_threads = 1; wd.prefer_asm_kernel = true;
+    wd.memory_budget_bytes = resolve_effective_budget(0, ws);
+    const XK_ExecutionPlan p = XK_plan_gemm(wd, XK_get_active_profile());
+    xk_internal::gemm_avx2_blis_f32(A, B, C, M, K, N, p.mc, p.kc, p.nc, ws, true);
 }
 
 void XK_gemm_avx2(const double* A, const double* B, double* C,
@@ -573,9 +587,12 @@ void XK_gemm_avx2(const double* A, const double* B, double* C,
         for (size_t i = 0; i < c_count; ++i) C[i] = 0.0;
         return;
     }
-    xk_internal::gemm_avx2_blis_f64(
-        A, B, C, M, K, N, 60, 128, 512,
-        xk_internal::default_thread_workspace());
+    XK_Workspace& ws = xk_internal::default_thread_workspace();
+    XK_WorkloadDesc wd(M, K, N, sizeof(double));
+    wd.mode = XK_ExecMode::Manual; wd.manual_threads = 1; wd.prefer_asm_kernel = false;
+    wd.memory_budget_bytes = resolve_effective_budget(0, ws);
+    const XK_ExecutionPlan p = XK_plan_gemm(wd, XK_get_active_profile());
+    xk_internal::gemm_avx2_blis_f64(A, B, C, M, K, N, p.mc, p.kc, p.nc, ws, false);
 }
 
 void XK_gemm(const float* A, const float* B, float* C,
@@ -671,10 +688,14 @@ void XK_gemm_omp(const float* A, const float* B, float* C,
         XK_gemm_avx2(A, B, C, M, K, N);
         return;
     }
+    XK_Workspace& ws = xk_internal::default_thread_workspace();
+    XK_WorkloadDesc wd(M, K, N, sizeof(float));
+    wd.mode = XK_ExecMode::Manual; wd.manual_threads = thread_count; wd.prefer_asm_kernel = false;
+    wd.memory_budget_bytes = resolve_effective_budget(0, ws);
+    const XK_ExecutionPlan p = XK_plan_gemm(wd, XK_get_active_profile());
     xk_internal::gemm_avx2_blis_f32_omp(
-        A, B, C, M, K, N, 120, 256, 1024, thread_count,
-        XK_ParallelAxis::Auto, xk_internal::default_thread_workspace(),
-        actual_thread_count, false);
+        A, B, C, M, K, N, p.mc, p.kc, p.nc, thread_count,
+        XK_ParallelAxis::Auto, ws, actual_thread_count, false);
 }
 
 void XK_gemm_omp(const float* A, const float* B, float* C,
@@ -974,6 +995,185 @@ NVXK_API int nvxk_gemm_i32_i64(const int32_t* A, const int32_t* B, int64_t* C,
     } catch (...) {
         set_c_error("unknown error");
         return NVXK_ERR_INTERNAL;
+    }
+}
+
+NVXK_API int nvxk_ssyrk(int uplo, int trans, size_t N, size_t K,
+                        float alpha, const float* A, size_t lda,
+                        float beta, float* C, size_t ldc, int threads) {
+    try {
+        if ((uplo != NVXK_LOWER && uplo != NVXK_UPPER) ||
+            (trans != NVXK_NO_TRANS && trans != NVXK_TRANS)) {
+            throw std::invalid_argument("nvxk_ssyrk: invalid uplo or trans flag");
+        }
+        const XK_Transpose tr = (trans == NVXK_TRANS) ? XK_Transpose::Trans : XK_Transpose::NoTrans;
+        nvxk::blas::syrk_f32(uplo == NVXK_UPPER, tr, N, K, alpha, A, lda, beta, C, ldc,
+                             threads > 0 ? threads : 1);
+        set_c_error("");
+        return NVXK_OK;
+    } catch (const std::invalid_argument& e) {
+        set_c_error(e.what()); return NVXK_ERR_INVALID_ARG;
+    } catch (const std::length_error& e) {
+        set_c_error(e.what()); return NVXK_ERR_LENGTH;
+    } catch (const std::bad_alloc& e) {
+        set_c_error(e.what()); return NVXK_ERR_OOM;
+    } catch (const std::exception& e) {
+        set_c_error(e.what()); return NVXK_ERR_INTERNAL;
+    } catch (...) {
+        set_c_error("unknown error"); return NVXK_ERR_INTERNAL;
+    }
+}
+
+NVXK_API int nvxk_dsyrk(int uplo, int trans, size_t N, size_t K,
+                        double alpha, const double* A, size_t lda,
+                        double beta, double* C, size_t ldc, int threads) {
+    try {
+        if ((uplo != NVXK_LOWER && uplo != NVXK_UPPER) ||
+            (trans != NVXK_NO_TRANS && trans != NVXK_TRANS)) {
+            throw std::invalid_argument("nvxk_dsyrk: invalid uplo or trans flag");
+        }
+        const XK_Transpose tr = (trans == NVXK_TRANS) ? XK_Transpose::Trans : XK_Transpose::NoTrans;
+        nvxk::blas::syrk_f64(uplo == NVXK_UPPER, tr, N, K, alpha, A, lda, beta, C, ldc,
+                             threads > 0 ? threads : 1);
+        set_c_error("");
+        return NVXK_OK;
+    } catch (const std::invalid_argument& e) {
+        set_c_error(e.what()); return NVXK_ERR_INVALID_ARG;
+    } catch (const std::length_error& e) {
+        set_c_error(e.what()); return NVXK_ERR_LENGTH;
+    } catch (const std::bad_alloc& e) {
+        set_c_error(e.what()); return NVXK_ERR_OOM;
+    } catch (const std::exception& e) {
+        set_c_error(e.what()); return NVXK_ERR_INTERNAL;
+    } catch (...) {
+        set_c_error("unknown error"); return NVXK_ERR_INTERNAL;
+    }
+}
+
+NVXK_API int nvxk_strsm_lower_left(int unit_diag, size_t M, size_t N,
+                                   float alpha, const float* L, size_t ldl,
+                                   float* B, size_t ldb, int threads) {
+    try {
+        if (unit_diag != NVXK_NON_UNIT && unit_diag != NVXK_UNIT) {
+            throw std::invalid_argument("nvxk_strsm_lower_left: invalid unit_diag flag");
+        }
+        nvxk::blas::trsm_lower_left_f32(unit_diag == NVXK_UNIT, M, N, alpha, L, ldl, B, ldb,
+                                        threads > 0 ? threads : 1);
+        set_c_error("");
+        return NVXK_OK;
+    } catch (const std::invalid_argument& e) {
+        set_c_error(e.what()); return NVXK_ERR_INVALID_ARG;
+    } catch (const std::exception& e) {
+        set_c_error(e.what()); return NVXK_ERR_INTERNAL;
+    } catch (...) {
+        set_c_error("unknown error"); return NVXK_ERR_INTERNAL;
+    }
+}
+
+NVXK_API int nvxk_dtrsm_lower_left(int unit_diag, size_t M, size_t N,
+                                   double alpha, const double* L, size_t ldl,
+                                   double* B, size_t ldb, int threads) {
+    try {
+        if (unit_diag != NVXK_NON_UNIT && unit_diag != NVXK_UNIT) {
+            throw std::invalid_argument("nvxk_dtrsm_lower_left: invalid unit_diag flag");
+        }
+        nvxk::blas::trsm_lower_left_f64(unit_diag == NVXK_UNIT, M, N, alpha, L, ldl, B, ldb,
+                                        threads > 0 ? threads : 1);
+        set_c_error("");
+        return NVXK_OK;
+    } catch (const std::invalid_argument& e) {
+        set_c_error(e.what()); return NVXK_ERR_INVALID_ARG;
+    } catch (const std::exception& e) {
+        set_c_error(e.what()); return NVXK_ERR_INTERNAL;
+    } catch (...) {
+        set_c_error("unknown error"); return NVXK_ERR_INTERNAL;
+    }
+}
+
+NVXK_API int nvxk_svec_add(const float* a, const float* b, float* out, size_t n) {
+    try {
+        nvxk::simd::add(a, b, out, n);
+        set_c_error("");
+        return NVXK_OK;
+    } catch (const std::invalid_argument& e) {
+        set_c_error(e.what()); return NVXK_ERR_INVALID_ARG;
+    } catch (const std::exception& e) {
+        set_c_error(e.what()); return NVXK_ERR_INTERNAL;
+    } catch (...) {
+        set_c_error("unknown error"); return NVXK_ERR_INTERNAL;
+    }
+}
+
+NVXK_API int nvxk_svec_dot(const float* a, const float* b, size_t n, float* out_dot) {
+    try {
+        if (!out_dot) throw std::invalid_argument("nvxk_svec_dot: out_dot is null");
+        *out_dot = nvxk::simd::dot(a, b, n);
+        set_c_error("");
+        return NVXK_OK;
+    } catch (const std::invalid_argument& e) {
+        set_c_error(e.what()); return NVXK_ERR_INVALID_ARG;
+    } catch (const std::exception& e) {
+        set_c_error(e.what()); return NVXK_ERR_INTERNAL;
+    } catch (...) {
+        set_c_error("unknown error"); return NVXK_ERR_INTERNAL;
+    }
+}
+
+NVXK_API int nvxk_sgelu(const float* x, float* y, size_t n) {
+    try {
+        nvxk::simd::gelu(x, y, n);
+        set_c_error("");
+        return NVXK_OK;
+    } catch (const std::invalid_argument& e) {
+        set_c_error(e.what()); return NVXK_ERR_INVALID_ARG;
+    } catch (const std::exception& e) {
+        set_c_error(e.what()); return NVXK_ERR_INTERNAL;
+    } catch (...) {
+        set_c_error("unknown error"); return NVXK_ERR_INTERNAL;
+    }
+}
+
+NVXK_API int nvxk_ssoftmax(const float* x, float* y, size_t n) {
+    try {
+        nvxk::simd::softmax(x, y, n);
+        set_c_error("");
+        return NVXK_OK;
+    } catch (const std::invalid_argument& e) {
+        set_c_error(e.what()); return NVXK_ERR_INVALID_ARG;
+    } catch (const std::exception& e) {
+        set_c_error(e.what()); return NVXK_ERR_INTERNAL;
+    } catch (...) {
+        set_c_error("unknown error"); return NVXK_ERR_INTERNAL;
+    }
+}
+
+NVXK_API int nvxk_slayernorm(const float* x, float* y, size_t n, float eps,
+                             const float* gamma, const float* beta) {
+    try {
+        nvxk::simd::layernorm(x, y, n, eps, gamma, beta);
+        set_c_error("");
+        return NVXK_OK;
+    } catch (const std::invalid_argument& e) {
+        set_c_error(e.what()); return NVXK_ERR_INVALID_ARG;
+    } catch (const std::exception& e) {
+        set_c_error(e.what()); return NVXK_ERR_INTERNAL;
+    } catch (...) {
+        set_c_error("unknown error"); return NVXK_ERR_INTERNAL;
+    }
+}
+
+NVXK_API int nvxk_sgemv(size_t M, size_t K, float alpha, const float* A, size_t lda,
+                        const float* x, float beta, float* y) {
+    try {
+        nvxk::simd::gemv(M, K, alpha, A, lda, x, beta, y);
+        set_c_error("");
+        return NVXK_OK;
+    } catch (const std::invalid_argument& e) {
+        set_c_error(e.what()); return NVXK_ERR_INVALID_ARG;
+    } catch (const std::exception& e) {
+        set_c_error(e.what()); return NVXK_ERR_INTERNAL;
+    } catch (...) {
+        set_c_error("unknown error"); return NVXK_ERR_INTERNAL;
     }
 }
 

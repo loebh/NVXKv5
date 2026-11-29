@@ -1,6 +1,8 @@
 #include <nvxk/simd.hpp>
+#include <nvxk.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -47,17 +49,33 @@ HWY_EXPORT(GemvF32);
 HWY_EXPORT(GemvF64);
 #endif
 
+std::atomic<bool> g_hwy_avx512_executed{false};
+
 inline bool should_use_highway(size_t n, BackendKind requested) {
 #if !defined(NVXK_ENABLE_HIGHWAY)
     (void)n; (void)requested;
     return false;
 #else
     if (requested == BackendKind::Scalar) return false;
-    if (requested == BackendKind::Highway) return true;
-    const RuntimeConfig cfg = get_runtime_config();
-    if (cfg.vector_backend == BackendKind::Scalar) return false;
-    if (cfg.vector_backend == BackendKind::Highway) return true;
-    return n >= cfg.highway_min_elems_threshold;
+    bool use = false;
+    if (requested == BackendKind::Highway) {
+        use = true;
+    } else {
+        const RuntimeConfig cfg = get_runtime_config();
+        if (cfg.vector_backend == BackendKind::Scalar) return false;
+        use = (cfg.vector_backend == BackendKind::Highway) || (n >= cfg.highway_min_elems_threshold);
+    }
+    if (use) {
+        static const bool kIsAvx512 = []() {
+            const auto info = query_info();
+            return info.highway_compiled &&
+                   (info.lanes_f32 >= 16 || info.active_target.find("AVX3") != std::string::npos);
+        }();
+        if (kIsAvx512) {
+            g_hwy_avx512_executed.store(true, std::memory_order_relaxed);
+        }
+    }
+    return use;
 #endif
 }
 
@@ -68,6 +86,10 @@ inline void check_ptr(const void* p, size_t n, const char* caller) {
 }
 
 }  // namespace
+
+bool avx512_executed() {
+    return g_hwy_avx512_executed.load(std::memory_order_relaxed);
+}
 
 SimdInfo query_info() {
     SimdInfo info;
@@ -352,15 +374,32 @@ void softmax(const float* x, float* y, size_t n, BackendKind backend) {
     if (should_use_highway(n, backend)) { HWY_DYNAMIC_DISPATCH(SoftmaxF32)(x, y, n); return; }
 #endif
     const float m = max_val(x, n, BackendKind::Scalar);
+    if (!std::isfinite(m)) {
+        if (std::isnan(m)) {
+            for (size_t i = 0; i < n; ++i) y[i] = m;
+        } else if (m < 0.0f) {
+            for (size_t i = 0; i < n; ++i) y[i] = 0.0f;
+        } else {
+            size_t inf_cnt = 0;
+            for (size_t i = 0; i < n; ++i) {
+                if (x[i] == m) ++inf_cnt;
+            }
+            const float val = (inf_cnt > 0) ? (1.0f / static_cast<float>(inf_cnt)) : 0.0f;
+            for (size_t i = 0; i < n; ++i) y[i] = (x[i] == m) ? val : 0.0f;
+        }
+        return;
+    }
     double s = 0.0;
     for (size_t i = 0; i < n; ++i) {
         const float e = std::exp(x[i] - m);
         y[i] = e;
         s += static_cast<double>(e);
     }
-    if (s > 0.0) {
+    if (std::isfinite(s) && s > 0.0) {
         const float inv = static_cast<float>(1.0 / s);
         for (size_t i = 0; i < n; ++i) y[i] *= inv;
+    } else {
+        for (size_t i = 0; i < n; ++i) y[i] = 0.0f;
     }
 }
 
@@ -385,7 +424,8 @@ void layernorm(const float* x, float* y, size_t n, float eps,
         var += d * d;
     }
     var /= static_cast<double>(n);
-    const double inv_std = 1.0 / std::sqrt(var + static_cast<double>(eps));
+    const double denom = var + static_cast<double>(eps);
+    const double inv_std = (denom > 0.0 && std::isfinite(denom)) ? (1.0 / std::sqrt(denom)) : 0.0;
     for (size_t i = 0; i < n; ++i) {
         double v = (static_cast<double>(x[i]) - mean) * inv_std;
         if (gamma) v *= static_cast<double>(gamma[i]);
@@ -395,11 +435,13 @@ void layernorm(const float* x, float* y, size_t n, float eps,
 }
 
 void gemv(size_t M, size_t K, float alpha, const float* A, size_t lda,
-          const float* x, float beta, float* y, BackendKind backend) {
+          const float* x, float beta, float* y, BackendKind backend,
+          int max_threads_override) {
     if (M == 0) return;
     if (K > 0) { check_ptr(A, M * K, "gemv"); check_ptr(x, K, "gemv"); }
     check_ptr(y, M, "gemv");
     if (lda < K) throw std::invalid_argument("gemv: lda < K");
+    (void)max_threads_override;
 #if !defined(NVXK_ENABLE_HIGHWAY)
     (void)backend;
 #else
@@ -418,11 +460,13 @@ void gemv(size_t M, size_t K, float alpha, const float* A, size_t lda,
 }
 
 void gemv(size_t M, size_t K, double alpha, const double* A, size_t lda,
-          const double* x, double beta, double* y, BackendKind backend) {
+          const double* x, double beta, double* y, BackendKind backend,
+          int max_threads_override) {
     if (M == 0) return;
     if (K > 0) { check_ptr(A, M * K, "gemv"); check_ptr(x, K, "gemv"); }
     check_ptr(y, M, "gemv");
     if (lda < K) throw std::invalid_argument("gemv: lda < K");
+    (void)max_threads_override;
 #if !defined(NVXK_ENABLE_HIGHWAY)
     (void)backend;
 #else
