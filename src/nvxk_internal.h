@@ -55,6 +55,10 @@ void gemm_avx2_thin_m_f32(const float* A, const float* B, float* C,
                           size_t M, size_t K, size_t N,
                           int thread_count, int* actual_thread_count);
 
+void gemm_avx2_thin_m_f64(const double* A, const double* B, double* C,
+                          size_t M, size_t K, size_t N,
+                          int thread_count, int* actual_thread_count);
+
 void gemm_avx2_thin_n_f32(const float* A, const float* B, float* C,
                           size_t M, size_t K, size_t N,
                           int thread_count, int* actual_thread_count);
