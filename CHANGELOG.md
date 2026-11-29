@@ -1,4 +1,14 @@
-# NVXK Changelog — v5.1.0 (Full Audit Remediation & Performance Upgrade)
+# NVXK Changelog
+
+## [5.0.1] — Pass-2 Deep Audit, 24-Symbol C ABI & AxisM Double-Buffering
+### Added & Optimized
+- **Budget-Aware Double-Buffered `B_packed` in `AxisM` (`src/nvxk_kernels_avx2.cpp`)**: Implemented 64-byte-aligned ping-pong `B_packed` buffers across all 4 `AxisM` loops (`f32`/`f64`, standard & generalized BLAS), cutting OpenMP barrier synchronizations by 50% with automatic single-buffer fallback under tight memory budgets. Verified on Intel Core i7-7700 (4T): **315.01 GFLOPS (`141.9%` OpenBLAS)** on `f32 1024³`, **298.76 GFLOPS (`114.4%`)** on `f32 512³`, **117.03 GFLOPS (`128.8%`)** on `f64 512³`, and **58.18 GFLOPS (`283.5%`)** on `f32 4×1024×1024`.
+- **Expanded Stable C99 ABI (`include/nvxk_c.h`, `src/nvxk_api.cpp`)**: Added 10 `NVXK_API` wrappers (`nvxk_ssyrk`, `nvxk_dsyrk`, `nvxk_strsm_lower_left`, `nvxk_dtrsm_lower_left`, `nvxk_svec_add`, `nvxk_svec_dot`, `nvxk_sgelu`, `nvxk_ssoftmax`, `nvxk_slayernorm`, `nvxk_sgemv`) and enabled `-fvisibility=hidden` on `libnvxk.so`/DLL (exactly 24 public symbols exported, 0 internal symbols leaked).
+
+### Fixed
+- **Workbench & Security**: Added localhost `Host`/`Origin` CSRF & DNS-rebinding guards (`403 Forbidden`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `budget_kb` overflow clamping, strict `--port` (`1..65535`) validation, post-bind browser launch, `RuntimeConfig` propagation for `auto_asm`, thread-local `gemv` 1T override (eliminating global config race), and CSV formula-injection escaping.
+- **Web UI**: Added floating `☰ Hiện Menu` restore button when `sidebar-hidden` is active, fixed `openKnowledge('gflops')` Roofline link, guarded `actualUs > 0` in `verifyPlanLive`, reset Experiment Studio KPIs/table on Clear History, enabled HiDPI scaling on `drawErrorHeatmap`, and fixed `MiB`/`GiB` labels.
+- **Build, Scripts & Hygiene**: Restored `nvxk-test-san` to `make test-san`, unified duplicate `hwloc` singletons in `src/topology/nvxk_topology.cpp`, fixed linking in `scripts/bench_memory_budget.py` and binary path in `scripts/run_experiments.sh`, added `_MSVC_LANG` handling in `cpu_diagnostics.cpp`, and synced `docs/NVXK_MASTER_AUDIT.md`.
 
 ## [5.0.0] — NVXK Unified Computing Engine v5.0.0 (Audited & Optimized)
 ### Critical & High Security / Reliability Fixes (Wave 1)

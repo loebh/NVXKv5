@@ -30,7 +30,7 @@ Layer 5 — Web UI & CLI           : ui/web/index.html (Offline Canvas 2D) | nvx
 Layer 4 — Workbench Engine       : benchmark/{runner,insights,reports} | diagnostics/cpu | adapters/core_adapter
 Layer 1 — NVXK Core              : Public C/C++ API | RuntimeConfig | Adaptive Planner | Dispatcher | XK_Workspace
 Layer 2 — Hardware Intelligence  : nvxk::topology (optional hwloc 3.0.0a1 -> native CPUID/OS fallback)
-Layer 3 — Computational Backends : NVXK Native AVX2+FMA (6x16 / ASM / Thin-M) | Google Highway SIMD | Optional BLIS | Scalar Ref
+Layer 3 — Computational Backends : NVXK Native AVX2+FMA (6x16 / 6x8 ASM / Double-Buffered AxisM / Thin-M / Thin-N) | Google Highway SIMD | Optional BLIS | Scalar Ref
 ```
 
 ### Portable Binary & Runtime Dispatch
@@ -44,14 +44,14 @@ NVXK Core is compiled **without** global `-mavx2`, `-mfma`, or `-march=native` f
 NVXK/
 ├── include/
 │   ├── nvxk.h                        # Core v3 C++ public API (GEMM, Planner, Workspace, Hardware)
-│   ├── nvxk_c.h                      # Stable C ABI for FFI (Python, Rust, C#)
+│   ├── nvxk_c.h                      # Stable 24-symbol C99 ABI for FFI (GEMM, SYRK, TRSM, SIMD; -fvisibility=hidden)
 │   └── nvxk/                         # Unified v5 C++17 headers (config, dispatcher, simd, topology, blas_backend)
 ├── src/
 │   ├── nvxk_api.cpp                  # Public API implementation & generalized BLAS GEMM
 │   ├── nvxk_hw.cpp                   # CPUID/XGETBV detection & hardware calibration
 │   ├── nvxk_planner.cpp              # Adaptive cache blocking (MC/KC/NC) & memory-budget clamping
 │   ├── nvxk_workspace.cpp            # 64-byte aligned reusable scratchpad allocator
-│   ├── nvxk_kernels_avx2.cpp         # AVX2+FMA 6x16 intrinsics, x86-64 inline ASM & Thin-M streaming
+│   ├── nvxk_kernels_avx2.cpp         # AVX2+FMA 6x16/6x8 intrinsics & ASM, double-buffered AxisM, Thin-M/Thin-N
 │   ├── nvxk_kernels_scalar.cpp       # Portable scalar reference kernels (naive, ikj, blocked)
 │   ├── core/                         # RuntimeConfig & unified dispatcher
 │   ├── topology/                     # hwloc / OS topology & OpenMP thread pinning
@@ -215,6 +215,26 @@ make test-san
 - **Adaptive Polling & Event-Driven Canvas 2D**: The Web UI uses a single adaptive architecture optimized for both Intel Core i3 and i7 — redrawing Canvas 2D only on new real data (no 60fps idle loop), pausing when the browser tab is hidden, and scaling poll intervals (`800–2000 ms`) based on measured RTT.
 - **Cold-Cache vs Warm-Cache**: Enable `cold_cache` to flush an L3-sized buffer strictly outside the timed region before every sample.
 
+### Verified Benchmarks (Intel Core i7-7700, 4 Physical Cores, 4 Threads)
+
+Measured head-to-head via `scripts/bench_vs_openblas.py --threads 4` against OpenBLAS (NumPy 2.5.5) on Windows 11 (MSYS2 UCRT64 GCC, Release build, warm-cache):
+
+| Dtype | Shape (`M×K×N`) | NVXK (GFLOPS) | OpenBLAS (GFLOPS) | NVXK / OpenBLAS | MaxRelErr |
+| :---: | :--- | :---: | :---: | :---: | :---: |
+| `f32` | `256×256×256` | `184.55` | `189.61` | `97.3%` | `6.20e-06` |
+| `f32` | `512×512×512` | **`298.76`** | `261.05` | **`114.4%`** | `1.77e-05` |
+| `f32` | `1024×1024×1024` | **`315.01`** | `222.02` | **`141.9%`** | `3.20e-05` |
+| `f32` | `4×1024×1024` (Thin-M) | **`58.18`** | `20.52` | **`283.5%`** | `1.39e-05` |
+| `f32` | `64×1024×1024` | **`164.88`** | `127.51` | **`129.3%`** | `3.00e-05` |
+| `f32` | `1×1024×1024` (GEMV) | `10.03` | `27.09` | `37.0%` | `1.08e-05` |
+| `f32` | `512×256×512` | `198.47` | `287.32` | `69.1%` | `7.39e-06` |
+| `f64` | `256×256×256` | **`102.20`** | `93.30` | **`109.5%`** | `9.18e-15` |
+| `f64` | `512×512×512` | **`117.03`** | `90.85` | **`128.8%`** | `2.70e-14` |
+| `f64` | `1024×1024×1024` | **`94.68`** | `76.53` | **`123.7%`** | `5.12e-14` |
+| `f64` | `4×1024×1024` (Thin-M) | `15.74` | `17.10` | `92.1%` | `2.46e-14` |
+
+> *Scope notes:* NVXK outperforms OpenBLAS on large square matrices (`114%–142%` in `f32`, `110%–129%` in `f64`) and `f32` Thin-M (`283.5%`) thanks to budget-aware double-buffered `B_packed` in `AxisM` and zero-pack streaming kernels. Single-row `1×1024×1024` (memory-bound GEMV) and single-`KC` `512×256×512` shapes remain areas where OpenBLAS's dedicated GEMV / packing paths lead.
+
 ---
 
 ## 9. Troubleshooting
@@ -223,6 +243,7 @@ make test-san
 - **HTTP `409 Conflict` when starting calibration/benchmark/SIMD**: Only one compute job can run at a time to protect measurement integrity; wait for completion or call `POST /api/benchmark/cancel`.
 - **Per-core CPU bars unavailable on Windows**: Win32 `GetSystemTimes` reports aggregate CPU utilization; the UI truthfully falls back to aggregate CPU % without fabricating per-core values.
 - **Hardware PMU counters marked unavailable**: Reading hardware MSRs (`perf_event` / Intel PCM) requires elevated OS privileges and is truthfully reported as disabled.
+- **Windows PowerShell picks legacy 32-bit MinGW**: Prepend MSYS2 UCRT64 (`$env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH`) before running `cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release`.
 
 ---
 
