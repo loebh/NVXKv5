@@ -964,7 +964,7 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_f32_omp_impl(
     const bool use_double_buf =
         (axis == XK_ParallelAxis::AxisM) && (K > KC || N > NC) &&
         can_double_buffer_b_panel(sizeof(float), b_slot_elems, a_need_per_thread,
-                                  thread_count, ws.memory_budget());
+                                  thread_count, ws.memory_budget_bytes());
 
     ws.prepare_f32(use_double_buf ? (b_slot_elems * 2) : b_need, a_need_per_thread, thread_count);
     float* b_packed_ptr = ws.b_packed();
@@ -1640,7 +1640,7 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_f64_omp_impl(
     const bool use_double_buf =
         (axis == XK_ParallelAxis::AxisM) && (K > KC || N > NC) &&
         can_double_buffer_b_panel(sizeof(double), b_slot_elems, a_need_per_thread,
-                                  thread_count, ws.memory_budget());
+                                  thread_count, ws.memory_budget_bytes());
 
     ws.prepare_f64(use_double_buf ? (b_slot_elems * 2) : b_need, a_need_per_thread, thread_count);
     double* b_packed_ptr = ws.b_packed_f64();
@@ -2029,7 +2029,7 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f32_impl(
     const bool use_double_buf =
         (thread_count > 1) && (axis == XK_ParallelAxis::AxisM) && (K > KC || N > NC) &&
         can_double_buffer_b_panel(sizeof(float), b_slot_elems, a_need,
-                                  thread_count, ws.memory_budget());
+                                  thread_count, ws.memory_budget_bytes());
     ws.prepare_f32(use_double_buf ? (b_slot_elems * 2) : b_need, a_need, thread_count);
     float* b_packed_ptr = ws.b_packed();
 
@@ -2309,7 +2309,7 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f64_impl(
     const bool use_double_buf =
         (thread_count > 1) && (axis == XK_ParallelAxis::AxisM) && (K > KC || N > NC) &&
         can_double_buffer_b_panel(sizeof(double), b_slot_elems, a_need,
-                                  thread_count, ws.memory_budget());
+                                  thread_count, ws.memory_budget_bytes());
     ws.prepare_f64(use_double_buf ? (b_slot_elems * 2) : b_need, a_need, thread_count);
     double* b_packed_ptr = ws.b_packed_f64();
 

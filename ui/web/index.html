@@ -6,24 +6,25 @@
 <title>NVXK v5.0 — Native Vector eXecution Kernels</title>
 <style>
   :root {
-    --bg-void: #04060A;
-    --bg-side: #070B12;
-    --bg-panel: #090E18;
-    --bg-sub: #0E1626;
-    --bg-hover: #142036;
-    --line: #17243B;
-    --line-hi: #263B5E;
-    --txt: #EDF2F7;
-    --txt-dim: #8A9BB8;
-    --txt-mut: #869AB5;
+    /* Tactical Cyberpunk HUD Palette (Ultra-Light, Zero Blur, Core i3 Ready) */
+    --bg-void: #05080F;
+    --bg-side: #080E1A;
+    --bg-panel: #0C1524;
+    --bg-sub: #101C30;
+    --bg-hover: #162640;
+    --line: #1A2D4A;
+    --line-hi: #294975;
+    --txt: #EDF5FF;
+    --txt-dim: #8BA4C7;
+    --txt-mut: #7992B5;
     --cyan: #00F0FF;
     --cyan-dim: rgba(0, 240, 255, 0.12);
-    --cyan-line: rgba(0, 240, 255, 0.42);
+    --cyan-line: rgba(0, 240, 255, 0.48);
     --violet: #B829FF;
     --violet-dim: rgba(184, 41, 255, 0.14);
     --violet-line: rgba(184, 41, 255, 0.45);
     --emerald: #00FFA3;
-    --emerald-dim: rgba(0, 255, 163, 0.12);
+    --emerald-dim: rgba(0, 255, 163, 0.13);
     --amber: #FFB800;
     --amber-dim: rgba(255, 184, 0, 0.14);
     --crimson: #FF2A6D;
@@ -33,28 +34,95 @@
   }
 
   html[data-theme="light"] {
-    --bg-void: #F1F5F9;
+    /* Bio-Lab Light Mode (High Contrast WCAG AA) */
+    --bg-void: #EFF6F3;
     --bg-side: #FFFFFF;
     --bg-panel: #FFFFFF;
-    --bg-sub: #F8FAFC;
-    --bg-hover: #E2E8F0;
-    --line: #CBD5E1;
-    --line-hi: #94A3B8;
-    --txt: #0F172A;
-    --txt-dim: #475569;
-    --txt-mut: #64748B;
-    --cyan: #0284C7;
-    --cyan-dim: rgba(2, 132, 199, 0.10);
-    --cyan-line: rgba(2, 132, 199, 0.40);
+    --bg-sub: #F4FAF7;
+    --bg-hover: #E1EFE9;
+    --line: #C3DCD2;
+    --line-hi: #8AB8A7;
+    --txt: #0B1F1A;
+    --txt-dim: #3D5F55;
+    --txt-mut: #54756B;
+    --cyan: #0B8A6A;
+    --cyan-dim: rgba(11, 138, 106, 0.10);
+    --cyan-line: rgba(11, 138, 106, 0.40);
     --violet: #7C3AED;
     --violet-dim: rgba(124, 58, 237, 0.10);
     --violet-line: rgba(124, 58, 237, 0.40);
-    --emerald: #059669;
-    --emerald-dim: rgba(5, 150, 105, 0.12);
-    --amber: #D97706;
-    --amber-dim: rgba(217, 119, 6, 0.12);
-    --crimson: #E11D48;
-    --crimson-dim: rgba(225, 29, 72, 0.12);
+    --emerald: #047857;
+    --emerald-dim: rgba(4, 120, 87, 0.12);
+    --amber: #C27803;
+    --amber-dim: rgba(194, 120, 3, 0.12);
+    --crimson: #D91E48;
+    --crimson-dim: rgba(217, 30, 72, 0.12);
+  }
+
+  /* Living Organism Micro-Pulse (Compositor-only opacity/transform, ~0% CPU on i3) */
+  @keyframes bio-breathe {
+    0%, 100% { opacity: 0.65; transform: scale(1); }
+    50% { opacity: 1; transform: scale(1.22); }
+  }
+  @keyframes bio-vein {
+    0%, 100% { opacity: 0.35; }
+    50% { opacity: 0.9; }
+  }
+  .bio-pulse-dot { animation: bio-breathe 3.2s ease-in-out infinite; will-change: opacity, transform; }
+  body[data-bio-state="computing"] .bio-pulse-dot { animation-duration: 1.05s; }
+  body[data-bio-state="offline"] .bio-pulse-dot { animation: none; opacity: 0.45; }
+
+  .topbar {
+    position: relative;
+    background: linear-gradient(90deg, var(--bg-side) 0%, var(--bg-panel) 55%, var(--bg-side) 100%);
+  }
+  .topbar::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+    background: linear-gradient(90deg, transparent 0%, var(--cyan) 28%, var(--violet) 68%, transparent 100%);
+    opacity: 0.45; pointer-events: none;
+  }
+  body[data-bio-state="computing"] .topbar::after {
+    background: linear-gradient(90deg, transparent 0%, var(--emerald) 30%, var(--cyan) 65%, transparent 100%);
+    animation: bio-vein 1.4s ease-in-out infinite;
+  }
+  body[data-bio-state="offline"] .topbar::after {
+    background: linear-gradient(90deg, transparent 0%, var(--crimson) 50%, transparent 100%);
+    opacity: 0.6;
+  }
+
+  /* Biopunk 5-Organ Technology Showcase Strip */
+  .bio-organ-grid {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px;
+  }
+  .bio-organ {
+    background: linear-gradient(160deg, var(--bg-panel) 0%, var(--bg-sub) 100%);
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px 11px;
+    display: flex; flex-direction: column; gap: 4px; position: relative;
+    transition: border-color 0.16s ease;
+  }
+  .bio-organ:hover { border-color: var(--cyan-line); }
+  .bio-organ-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: 0.5px;
+    text-transform: uppercase; color: var(--cyan);
+  }
+  .bio-organ-name { font-size: 12px; font-weight: 700; color: var(--txt); }
+  .bio-organ-detail { font-family: var(--mono); font-size: 10.5px; color: var(--txt-dim); line-height: 1.35; }
+  .bio-organ-tag {
+    font-family: var(--mono); font-size: 9.5px; padding: 1px 6px; border-radius: 999px;
+    border: 1px solid var(--line-hi); color: var(--emerald); background: var(--emerald-dim);
+  }
+  @media (max-width: 1180px) { .bio-organ-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 768px)  { .bio-organ-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 480px)  { .bio-organ-grid { grid-template-columns: 1fr; } }
+
+  /* Ultra-Light Core i3 Eco Mode & Reduced Motion */
+  body.bio-eco *, body.bio-eco *::before, body.bio-eco *::after {
+    animation: none !important; transition: none !important;
+  }
+  body.bio-eco .dot-emerald, body.bio-eco .dot-cyan, body.bio-eco .dot-violet { box-shadow: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -66,8 +134,20 @@
   ::-webkit-scrollbar-track { background: var(--bg-void); }
   ::-webkit-scrollbar-thumb { background: var(--line-hi); border-radius: 3px; }
 
-  /* Shell Layout */
-  .shell { display: grid; grid-template-columns: 224px 1fr; grid-template-rows: 48px 1fr; height: 100vh; }
+  /* Tactical HUD Full-Width Shell (Topbar + Horizontal Nav Rail + Full-Width Workspace) */
+  .shell { display: grid; grid-template-columns: 1fr; grid-template-rows: 48px 42px 1fr; height: 100vh; }
+  .kpi, .bio-organ {
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+    border-radius: 0 !important;
+  }
+  .brand-mark {
+    clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+    border-radius: 0 !important;
+    background: linear-gradient(135deg, var(--cyan), var(--crimson)) !important;
+  }
+  .topbar::after {
+    background: linear-gradient(90deg, transparent 0%, var(--cyan) 28%, var(--crimson) 72%, transparent 100%) !important;
+  }
 
   /* Top Instrument Bar */
   .topbar {
@@ -84,9 +164,9 @@
   .brand-cpu {
     font-family: var(--mono); font-size: 11px; color: var(--txt-dim);
     border-left: 1px solid var(--line); padding-left: 10px;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px;
   }
-  .top-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .top-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
   /* Status Indicators (No complex icons) */
   .status-pill {
@@ -102,22 +182,26 @@
   .dot-crimson { background: var(--crimson); }
   .dot-muted { background: var(--txt-mut); }
 
-  /* Left Navigation Rail (Permanent, No Hamburger) */
+  /* Horizontal Tactical HUD Navigation Bar (No bulky sidebar, No hamburger) */
   .sidebar {
-    background: var(--bg-side); border-right: 1px solid var(--line);
-    padding: 12px 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
+    grid-column: 1 / -1; background: var(--bg-side); border-bottom: 1px solid var(--line);
+    padding: 0 12px; overflow-x: auto; overflow-y: hidden;
+    display: flex; flex-direction: row; align-items: center; gap: 6px;
   }
-  .nav-group-label {
-    font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 1px;
-    color: var(--txt-mut); text-transform: uppercase; padding: 0 8px 4px;
-  }
-  .nav-list { display: flex; flex-direction: column; gap: 2px; }
+  .sidebar > div { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .nav-group-label, .sidebar-footer { display: none !important; }
+  .nav-list { display: flex; flex-direction: row; align-items: center; gap: 4px; }
   .nav-item {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 7px 10px; border-radius: 5px; border: 1px solid transparent;
-    background: transparent; color: var(--txt-dim); font-size: 12.5px; font-weight: 500;
-    cursor: pointer; text-align: left; width: 100%; transition: background 0.12s, color 0.12s, border-color 0.12s;
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    padding: 4px 8px; border-radius: 2px; border: 1px solid transparent;
+    background: transparent; color: var(--txt-dim); font-size: 11.5px; font-weight: 600;
+    cursor: pointer; width: auto; transition: background 0.12s, color 0.12s, border-color 0.12s;
   }
+  .nav-item .nav-tag { display: none; }
+  .nav-item.active {
+    clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 6px 100%, 0 calc(100% - 6px));
+  }
+  .nav-item[data-view="studio"] { display: none !important; }
   .nav-item:hover { background: var(--bg-hover); color: var(--txt); }
   .nav-item.active {
     background: var(--cyan-dim); color: var(--cyan); border-color: var(--cyan-line); font-weight: 600;
@@ -382,16 +466,16 @@
     </div>
     <div class="top-right">
       <span class="status-pill" id="topEnginePill">
-        <span class="dot dot-emerald" id="topEngineDot"></span>
+        <span class="dot dot-emerald bio-pulse-dot" id="topEngineDot"></span>
         <span id="topEngineState">IDLE</span>
       </span>
       <span class="status-pill" id="topPollPill">
-        <span class="dot dot-cyan" id="topPollDot"></span>
+        <span class="dot dot-cyan bio-pulse-dot" id="topPollDot"></span>
         <span id="topPollText">LIVE 1000ms</span>
       </span>
-      <button class="btn btn-sm" id="btnPauseMonitor" onclick="toggleMonitoring()">Pause Monitor</button>
-      <button class="btn btn-sm btn-violet" id="btnQuickCalibrate" onclick="runCalibration()">Calibrate HW</button>
-      <button class="btn btn-sm" id="btnTheme" onclick="toggleTheme()">Light</button>
+      <button class="btn btn-sm" id="btnPauseMonitor" data-i18n="btn_pause_mon" onclick="toggleMonitoring()">Tạm dừng</button>
+      <button class="btn btn-sm btn-violet" id="btnQuickCalibrate" data-i18n="btn_calibrate" onclick="runCalibration()">Hiệu chuẩn</button>
+      <button class="btn btn-sm" id="btnTheme" onclick="toggleTheme()">Sáng</button>
     </div>
   </header>
 
@@ -477,7 +561,7 @@
   </aside>
 
   <!-- MAIN CONTENT WORKSPACE -->
-  <button id="btnRestoreSidebar" class="btn btn-primary btn-sm" type="button" onclick="restoreSidebarMenu()" title="Hiện lại thanh điều hướng">☰ Hiện Menu</button>
+  <button id="btnRestoreSidebar" class="btn btn-primary btn-sm" type="button" onclick="restoreSidebarMenu()" title="Hiện lại thanh điều hướng">◉ Hiện thanh điều hướng</button>
   <main class="main">
 
     <!-- 01. OVERVIEW / COMMAND CENTER -->
@@ -519,6 +603,35 @@
           <div class="kpi-top"><span class="kpi-label">Active SIMD Target</span><button class="kb-link" title="Giải thích Runtime Dispatch" onclick="openKnowledge('runtime_dispatch')">?</button></div>
           <div class="kpi-val" id="kpiSimdTarget" style="font-size:16px">--</div>
           <div class="kpi-sub" id="kpiSimdLanes">Lanes f32: --</div>
+        </div>
+      </div>
+
+      <!-- 5-ORGAN LIVING ARCHITECTURE SHOWCASE -->
+      <div class="bio-organ-grid" id="bioOrganGrid">
+        <div class="bio-organ">
+          <div class="bio-organ-head"><span data-i18n="org_core_lbl">01 · TIM TÍNH TOÁN</span><span class="bio-organ-tag" id="orgCoreTag">ACTIVE</span></div>
+          <div class="bio-organ-name">AVX2+FMA · Double-Buffered AxisM</div>
+          <div class="bio-organ-detail" id="orgCoreDetail">6×16 / 6×8 ASM · -50% OMP barrier · Thin-M/N Zero-Pack</div>
+        </div>
+        <div class="bio-organ">
+          <div class="bio-organ-head"><span data-i18n="org_simd_lbl">02 · HỆ THẦN KINH SIMD</span><span class="bio-organ-tag" id="orgSimdTag">HIGHWAY</span></div>
+          <div class="bio-organ-name" id="orgSimdName">Google Highway Dynamic Dispatch</div>
+          <div class="bio-organ-detail" id="orgSimdDetail">Đang dò độ rộng làn SIMD...</div>
+        </div>
+        <div class="bio-organ">
+          <div class="bio-organ-head"><span data-i18n="org_topo_lbl">03 · KHUNG XƯƠNG TOPOLOGY</span><span class="bio-organ-tag" id="orgTopoTag">PINNED</span></div>
+          <div class="bio-organ-name" id="orgTopoName">Unified hwloc · 64B Workspace</div>
+          <div class="bio-organ-detail" id="orgTopoDetail">Đang đọc phân cấp L1/L2/L3...</div>
+        </div>
+        <div class="bio-organ">
+          <div class="bio-organ-head"><span data-i18n="org_abi_lbl">04 · MÀNG C99 ABI &amp; BẢO MẬT</span><span class="bio-organ-tag" id="orgAbiTag">24 SYM</span></div>
+          <div class="bio-organ-name">C99 FFI · Localhost Guard</div>
+          <div class="bio-organ-detail" id="orgAbiDetail">GEMM/SYRK/TRSM/SIMD · hidden visibility · CSRF/Host 403</div>
+        </div>
+        <div class="bio-organ">
+          <div class="bio-organ-head"><span data-i18n="org_plan_lbl">05 · NÃO LẬP LỊCH THÍCH NGHI</span><span class="bio-organ-tag" id="orgPlanTag">ROOFLINE</span></div>
+          <div class="bio-organ-name">Adaptive MC×KC×NC Planner</div>
+          <div class="bio-organ-detail" id="orgPlanDetail">Đang tính điểm gãy Roofline...</div>
         </div>
       </div>
 
@@ -748,6 +861,15 @@
             <button class="kb-link" onclick="openKnowledge('benchmark_charts')">?</button>
           </div>
           <span class="card-meta" id="bmStatusText">Ready</span>
+        </div>
+
+        <div class="form-row" style="gap:6px;margin-bottom:6px">
+          <span class="mono dim" style="font-size:11px">Kịch bản nhanh:</span>
+          <button class="pill-btn" type="button" onclick="applyBmPreset(256,256,256)">Square 256³</button>
+          <button class="pill-btn" type="button" onclick="applyBmPreset(512,512,512)">Square 512³</button>
+          <button class="pill-btn" type="button" onclick="applyBmPreset(1024,1024,1024)">Square 1024³</button>
+          <button class="pill-btn" type="button" onclick="applyBmPreset(4,1024,1024)">Thin-M 4×1024²</button>
+          <button class="pill-btn" type="button" onclick="applyBmPreset(1024,1024,4)">Thin-N 1024²×4</button>
         </div>
 
         <div class="form-row">
@@ -1030,15 +1152,53 @@
         <div class="kpi amber"><div class="kpi-top"><span class="kpi-label">Required Workspace</span><button class="kb-link" onclick="openKnowledge('memory_mgmt')">?</button></div><div class="kpi-val" id="plOutWs">--</div><div class="kpi-sub" id="plOutClamp">Budget clamped: --</div></div>
       </div>
 
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title-row">
-            <span class="dot dot-cyan"></span>
-            <span>Lý giải quyết định &amp; Dự đoán thời gian</span>
-            <button class="kb-link" onclick="openKnowledge('bottleneck')">?</button>
+      <div class="grid-12">
+        <div class="card span-7">
+          <div class="card-head">
+            <div class="card-title-row">
+              <span class="dot dot-cyan"></span>
+              <span>Sơ đồ Phân khối Ma trận (MC×KC×NC) &amp; Áp lực Cache</span>
+            </div>
+            <span class="card-meta" id="plTileDiagramMeta">A_packed → L2 · B_packed → L3 · 6×16 AVX2</span>
+          </div>
+          <div class="canvas-wrap" style="height:220px"><canvas id="cvPlannerTiles"></canvas></div>
+          <div class="grid-3" style="margin-top:8px;gap:8px" id="plCacheBars">
+            <div style="background:var(--bg-sub);border:1px solid var(--line);padding:7px 9px">
+              <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:10.5px"><span class="dim">A_packed / L2</span><span id="plL2Pct">--</span></div>
+              <div class="mem-bar" style="margin-top:5px"><div class="mem-bar-fill" id="plL2Fill" style="width:0%;background:var(--cyan)"></div></div>
+            </div>
+            <div style="background:var(--bg-sub);border:1px solid var(--line);padding:7px 9px">
+              <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:10.5px"><span class="dim">B_packed / L3</span><span id="plL3Pct">--</span></div>
+              <div class="mem-bar" style="margin-top:5px"><div class="mem-bar-fill" id="plL3Fill" style="width:0%;background:var(--violet)"></div></div>
+            </div>
+            <div style="background:var(--bg-sub);border:1px solid var(--line);padding:7px 9px">
+              <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:10.5px"><span class="dim">Workspace / Budget</span><span id="plBudPct">--</span></div>
+              <div class="mem-bar" style="margin-top:5px"><div class="mem-bar-fill" id="plBudFill" style="width:0%;background:var(--emerald)"></div></div>
+            </div>
           </div>
         </div>
-        <div id="plReasonBox" class="kb-code">Nhấn "Inspect Execution Plan" để xem phân tích thực tế từ NVXK Adaptive Planner.</div>
+
+        <div class="card span-5">
+          <div class="card-head">
+            <div class="card-title-row">
+              <span class="dot dot-emerald"></span>
+              <span>Dự đoán vs Thực đo CPU (µs)</span>
+              <button class="kb-link" onclick="openKnowledge('bottleneck')">?</button>
+            </div>
+            <span class="card-meta" id="plTimingBadge">Chưa chạy đối chiếu</span>
+          </div>
+          <div class="canvas-wrap" style="height:220px"><canvas id="cvPlannerTiming"></canvas></div>
+          <div id="plLiveVerdict" class="mono" style="margin-top:8px;padding:7px 10px;background:var(--bg-sub);border-left:2px solid var(--cyan);font-size:11px;color:var(--txt-dim)">
+            Bấm <b>Chạy đo thực tế &amp; Đối chiếu</b> để so trực tiếp thời gian dự đoán với CPU thật.
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <details>
+          <summary class="mono" style="cursor:pointer;font-size:11.5px;color:var(--cyan);user-select:none">▸ Xem chi tiết công thức tính toán từng bước (XK_plan_gemm)</summary>
+          <div id="plReasonBox" class="kb-code" style="margin-top:10px">Nhấn "Phân tích kế hoạch" để xem công thức chi tiết.</div>
+        </details>
       </div>
     </section>
 
@@ -1935,48 +2095,62 @@ function drawPerfBarChart(canvasId) {
   const p = prepCanvas(canvasId);
   if (!p) return;
   const { ctx, w, h } = p;
-  const pad = { l: 48, r: 16, t: 22, b: 56 };
-  const plotW = w - pad.l - pad.r, plotH = h - pad.t - pad.b;
-  drawGrid(ctx, pad, w, h, 4);
+  ctx.font = '10.5px ' + cssVar('--mono');
 
-  const rows = state.history.slice(-10);
-  ctx.font = '10px ' + cssVar('--mono');
-  if (!rows.length) {
+  const hist = state.history || [];
+  if (!hist.length) {
     ctx.fillStyle = cssVar('--txt-dim');
-    ctx.fillText('Chưa có kết quả đo. Bấm "Chạy Benchmark" để xem biểu đồ.', pad.l + 10, pad.t + plotH / 2);
+    ctx.fillText('Chưa có kết quả đo. Bấm "Chạy Benchmark" để xem xếp hạng GFLOPS.', 16, h / 2);
     return;
   }
 
-  const maxGf = Math.max(1, ...rows.map(r => r.gflops));
-  for (let i = 0; i <= 4; i++) {
-    ctx.fillStyle = cssVar('--txt-mut');
-    ctx.fillText(fmt(maxGf * (1 - i / 4), 1), 4, pad.t + (plotH * i) / 4 + 3);
-  }
+  // Strictly filter to latest session + latest (M, K, N, precision), deduplicate by (backend, threads), sort desc
+  const last = hist[hist.length - 1];
+  const byKey = new Map();
+  hist.forEach(r => {
+    if (r.M === last.M && r.K === last.K && r.N === last.N && r.precision === last.precision) {
+      byKey.set(`${r.backend}@${r.threads_used}`, r);
+    }
+  });
+  const rows = Array.from(byKey.values()).sort((a, b) => b.gflops - a.gflops).slice(0, 9);
 
-  const slotW = plotW / rows.length;
-  const barW = Math.min(36, slotW * 0.58);
+  const leftLabels = rows.map(r => `${r.backend} (${r.threads_used}T)`);
+  const rightLabels = rows.map(r => `${fmt(r.gflops, 1)} GF` + (r.has_baseline ? ` · ${fmt(r.speedup_vs_baseline, 1)}×` : ''));
+  const maxLeftW = Math.max(80, ...leftLabels.map(s => ctx.measureText(s).width));
+  const maxRightW = Math.max(70, ...rightLabels.map(s => ctx.measureText(s).width));
+  const pad = { l: Math.ceil(maxLeftW) + 14, r: Math.ceil(maxRightW) + 18, t: 22, b: 10 };
+  const plotW = Math.max(50, w - pad.l - pad.r);
+  const plotH = Math.max(40, h - pad.t - pad.b);
+
+  ctx.fillStyle = cssVar('--txt-mut');
+  ctx.textAlign = 'left';
+  ctx.fillText(`Xếp hạng phiên mới nhất: ${last.M}×${last.K}×${last.N} (${last.precision.toUpperCase()}) · ${rows.length} cấu hình`, 8, 13);
+
+  const maxGf = Math.max(1, rows[0].gflops);
+  const slotH = plotH / rows.length;
+  const barH = Math.min(18, Math.max(8, slotH * 0.64));
+
   rows.forEach((r, i) => {
-    const cx = pad.l + i * slotW + slotW / 2;
-    const bh = (r.gflops / maxGf) * plotH;
-    const y = pad.t + plotH - bh;
+    const cy = pad.t + i * slotH + slotH / 2;
+    const bw = Math.max(3, (r.gflops / maxGf) * plotW);
     const isScalar = r.backend === 'ikj' || r.backend === 'naive';
-    ctx.fillStyle = isScalar ? cssVar('--amber') : (r.backend.includes('asm') ? cssVar('--cyan') : cssVar('--violet'));
-    ctx.fillRect(cx - barW / 2, y, barW, bh);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.035)';
+    ctx.fillRect(pad.l, cy - barH / 2, plotW, barH);
+
+    ctx.fillStyle = i === 0 ? cssVar('--emerald') : (isScalar ? cssVar('--amber') : (r.backend.includes('asm') ? cssVar('--cyan') : cssVar('--violet')));
+    ctx.fillRect(pad.l, cy - barH / 2, bw, barH);
+
+    ctx.fillStyle = i === 0 ? cssVar('--txt') : cssVar('--txt-dim');
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(leftLabels[i], pad.l - 8, cy);
 
     ctx.fillStyle = cssVar('--txt');
-    ctx.textAlign = 'center';
-    ctx.fillText(fmt(r.gflops, 1), cx, Math.max(12, y - 4));
-
-    ctx.save();
-    ctx.translate(cx, pad.t + plotH + 12);
-    ctx.rotate(-0.42);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = cssVar('--txt-dim');
-    const lbl = `${r.backend}(${r.threads_used}T)` + (r.has_baseline ? ` ${fmt(r.speedup_vs_baseline, 1)}×` : '');
-    ctx.fillText(lbl, 8, 4);
-    ctx.restore();
     ctx.textAlign = 'left';
+    ctx.fillText(rightLabels[i], pad.l + bw + 6, cy);
   });
+  ctx.textBaseline = 'alphabetic';
 }
 
 /* 4. THREAD SCALING CURVE (Multi-thread GFLOPS vs Threads) */
@@ -2073,41 +2247,48 @@ function drawSimdChart(canvasId) {
   const p = prepCanvas(canvasId);
   if (!p) return;
   const { ctx, w, h } = p;
-  const pad = { l: 42, r: 14, t: 20, b: 44 };
-  const plotW = w - pad.l - pad.r, plotH = h - pad.t - pad.b;
-  drawGrid(ctx, pad, w, h, 4);
+  ctx.font = '10px ' + cssVar('--mono');
 
   const rows = state.simdResults || [];
-  ctx.font = '10px ' + cssVar('--mono');
   if (!rows.length) {
     ctx.fillStyle = cssVar('--txt-dim');
-    ctx.fillText('Nhấn "Run 12-Kernel SIMD Benchmark" để đo tăng tốc thực tế của Google Highway.', pad.l + 10, pad.t + plotH / 2);
+    ctx.fillText('Nhấn "Run 12-Kernel SIMD Benchmark" để đo tăng tốc thực tế của Google Highway.', 16, h / 2);
     return;
   }
+
+  const simdNames = rows.map(r => r.kernel_name.replace(/_1T$/, ''));
+  const simdVals = rows.map(r => fmt(r.speedup, 1) + '×');
+  const maxNameW = Math.max(80, ...simdNames.map(s => ctx.measureText(s).width));
+  const maxValW = Math.max(42, ...simdVals.map(s => ctx.measureText(s).width));
+  const pad = { l: Math.ceil(maxNameW) + 14, r: Math.ceil(maxValW) + 16, t: 10, b: 10 };
+  const plotW = Math.max(50, w - pad.l - pad.r);
+  const plotH = Math.max(40, h - pad.t - pad.b);
   const maxSp = Math.max(2, ...rows.map(r => r.speedup));
-  for (let i = 0; i <= 4; i++) {
-    ctx.fillStyle = cssVar('--txt-mut');
-    ctx.fillText(fmt(maxSp * (1 - i / 4), 1) + '×', 4, pad.t + (plotH * i) / 4 + 3);
-  }
-  const slotW = plotW / rows.length;
-  const barW = Math.min(24, slotW * 0.65);
+  const slotH = plotH / rows.length;
+  const barH = Math.min(13, Math.max(6, slotH * 0.66));
+
   rows.forEach((r, i) => {
-    const cx = pad.l + i * slotW + slotW / 2;
-    const bh = (r.speedup / maxSp) * plotH;
-    const y = pad.t + plotH - bh;
-    ctx.fillStyle = r.speedup >= 1.5 ? cssVar('--emerald') : cssVar('--cyan');
-    ctx.fillRect(cx - barW / 2, y, barW, bh);
-    ctx.fillStyle = cssVar('--txt');
-    ctx.textAlign = 'center';
-    ctx.fillText(fmt(r.speedup, 1) + '×', cx, Math.max(12, y - 4));
-    ctx.save();
-    ctx.translate(cx, h - 6);
-    ctx.rotate(-0.45);
+    const cy = pad.t + i * slotH + slotH / 2;
+    const bw = Math.max(3, (r.speedup / maxSp) * plotW);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.035)';
+    ctx.fillRect(pad.l, cy - barH / 2, plotW, barH);
+
+    ctx.fillStyle = r.speedup >= 1.5 ? cssVar('--emerald') : (r.speedup < 1.0 ? cssVar('--crimson') : cssVar('--cyan'));
+    ctx.fillRect(pad.l, cy - barH / 2, bw, barH);
+
+    // Full kernel name, horizontal, zero clipping
+    const cleanName = r.kernel_name.replace(/_1T$/, '');
     ctx.fillStyle = cssVar('--txt-dim');
-    ctx.fillText(r.kernel_name.slice(0, 10), 0, 0);
-    ctx.restore();
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(cleanName, pad.l - 8, cy);
+
+    ctx.fillStyle = cssVar('--txt');
     ctx.textAlign = 'left';
+    ctx.fillText(fmt(r.speedup, 1) + '×', pad.l + bw + 6, cy);
   });
+  ctx.textBaseline = 'alphabetic';
 }
 
 /* 6. MEMORY FLOW CHART (RSS + Throughput GB/s) */
@@ -2275,7 +2456,7 @@ function drawErrorHeatmap(val) {
   if (!cv || !val || !val.error_heatmap || !val.error_heatmap.length) return;
   const rows = val.heatmap_rows || 1, cols = val.heatmap_cols || 1;
   const rect = cv.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = document.body.classList.contains('bio-eco') ? 1 : Math.min(2, window.devicePixelRatio || 1);
   const w = Math.max(260, Math.floor(rect.width || 360)), h = Math.max(110, Math.floor(rect.height || 130));
   cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
   const ctx = cv.getContext('2d');
@@ -2477,7 +2658,17 @@ async function inspectPlan() {
     `[Bước 3 · Mô hình dự đoán thời gian]\n` +
     `  • Dự đoán đa luồng (${p.threads}T): ${fmt(p.predicted_time_us, 1)} µs | Cơ sở 1 luồng: ${fmt(p.predicted_1t_time_us, 1)} µs | Chi phí OpenMP: ${fmt(p.predicted_omp_overhead_us, 1)} µs\n` +
     `  → Bấm "Chạy đo thực tế & Đối chiếu" để chạy ngay phép nhân này trên CPU và so sánh với dự đoán.`;
-  window._lastPlanSnap = { M, K, N, precision: $('plPrec').value, backend: $('plBackend').value, threads: p.threads, budget_kb: Number($('plBudget').value) || 65536, predicted_us: p.predicted_time_us };
+  window._lastPlanSnap = {
+    M, K, N, precision: $('plPrec').value, backend: $('plBackend').value,
+    threads: p.threads, budget_kb: Number($('plBudget').value) || 65536,
+    mc: p.mc, kc: p.kc, nc: p.nc, axis: p.axis, kernel: p.kernel,
+    ws_bytes: p.required_workspace_bytes,
+    predicted_us: p.predicted_time_us,
+    predicted_1t_us: p.predicted_1t_time_us,
+    omp_overhead_us: p.predicted_omp_overhead_us,
+    actual_us: null, actual_gflops: null, actual_pass: null, actual_err: null
+  };
+  drawPlannerVisuals();
 }
 
 async function verifyPlanLive() {
@@ -2498,6 +2689,11 @@ async function verifyPlanLive() {
     }
     const actualUs = (r.data.elapsed_ms || 0) * 1000.0;
     const errPct = (s.predicted_us > 0 && actualUs > 0) ? Math.abs(actualUs - s.predicted_us) / actualUs * 100.0 : 0;
+    s.actual_us = actualUs;
+    s.actual_gflops = r.data.gflops || 0;
+    s.actual_pass = !!(r.data.validation && r.data.validation.passed);
+    s.actual_err = r.data.validation ? (r.data.validation.max_rel_error || 0) : 0;
+    drawPlannerVisuals();
     $('plReasonBox').textContent +=
       `\n[Bước 4 · KẾT QUẢ ĐO THỰC TẾ TRÊN CPU HIỆN TẠI]\n` +
       `  • Thời gian đo thực tế : ${fmt(actualUs, 1)} µs (${fmt(r.data.gflops, 2)} GFLOPS) | Dự đoán: ${fmt(s.predicted_us, 1)} µs | Độ lệch mô hình: ${fmt(errPct, 1)}%\n` +
@@ -2858,7 +3054,7 @@ const KB_ARTICLES = [
 function renderKnowledgeCategories() {
   const cats = ['Tất cả', ...Array.from(new Set(KB_ARTICLES.map(a => a.cat)))];
   $('kbCategoryBar').innerHTML = cats.map(c =>
-    `<button class="pill-btn ${state.kbCategory === c ? 'active' : ''}" onclick="selectKbCategory('${c}')">${escHtml(c)}</button>`
+    `<button class="pill-btn ${state.kbCategory === c ? 'active' : ''}" type="button" data-kb-cat="${escHtml(c)}">${escHtml(c)}</button>`
   ).join('');
 }
 
@@ -2877,7 +3073,7 @@ function renderKnowledgeList() {
   });
   $('kbCountMeta').textContent = `${filtered.length} bài`;
   $('kbListBox').innerHTML = filtered.map(a => `
-    <button class="kb-item ${state.kbActiveId === a.id ? 'active' : ''}" onclick="renderKnowledgeArticle('${a.id}')">
+    <button class="kb-item ${state.kbActiveId === a.id ? 'active' : ''}" type="button" data-kb-id="${escHtml(a.id)}">
       <span style="font-weight:600;font-size:12px;color:var(--txt)">${escHtml(a.title)}</span>
       <span class="mono dim" style="font-size:10px">${escHtml(a.cat)}</span>
     </button>`).join('') || '<div class="dim mono" style="padding:8px">Không tìm thấy bài viết phù hợp.</div>';
@@ -2887,7 +3083,7 @@ function renderKnowledgeArticle(id) {
   state.kbActiveId = id;
   const a = KB_ARTICLES.find(x => x.id === id) || KB_ARTICLES[0];
   document.querySelectorAll('.kb-item').forEach(el => {
-    el.classList.toggle('active', el.getAttribute('onclick')?.includes(`'${a.id}'`));
+    el.classList.toggle('active', el.dataset.kbId === a.id);
   });
   $('kbArticlePane').innerHTML = `
     <div class="kb-article">
@@ -3005,11 +3201,18 @@ const I18N_MAP = {
     lbl_lang: 'Ngôn ngữ giao diện (Language)',
     btn_reset_ui: 'Khôi phục giao diện mặc định',
     lbl_menu_vis: 'Hiển thị các mục Menu:',
+    btn_pause_mon: 'Tạm dừng',
+    btn_calibrate: 'Hiệu chuẩn',
+    org_core_lbl: '01 · TIM TÍNH TOÁN',
+    org_simd_lbl: '02 · HỆ THẦN KINH SIMD',
+    org_topo_lbl: '03 · KHUNG XƯƠNG TOPOLOGY',
+    org_abi_lbl: '04 · MÀNG C99 ABI & BẢO MẬT',
+    org_plan_lbl: '05 · NÃO LẬP LỊCH THÍCH NGHI',
     nav: {
-      overview: 'Trung tâm điều khiển', monitor: 'Giám sát trực tiếp', studio: 'Experiment Studio',
-      benchmark: 'Phòng Benchmark', matrix: 'Ma trận & Độ chính xác', kernels: 'Thư viện Kernel',
-      planner: 'Bộ lập lịch thích nghi', cpu: 'Kiến trúc CPU', memory: 'Phân tích Bộ nhớ',
-      logs: 'Nhật ký & Chẩn đoán', config: 'Cấu hình hệ thống', knowledge: 'Trung tâm Kiến thức'
+      overview: 'Tổng quan', monitor: 'Giám sát', studio: 'Experiment Studio',
+      benchmark: 'Benchmark', matrix: 'Ma trận & BLAS', kernels: 'Kernel SIMD',
+      planner: 'Lập lịch', cpu: 'CPU', memory: 'Bộ nhớ',
+      logs: 'Nhật ký', config: 'Cài đặt', knowledge: 'Kiến thức'
     }
   },
   en: {
@@ -3025,6 +3228,13 @@ const I18N_MAP = {
     lbl_lang: 'Interface Language',
     btn_reset_ui: 'Reset UI Defaults',
     lbl_menu_vis: 'Visible Menu Items:',
+    btn_pause_mon: 'Pause Monitor',
+    btn_calibrate: 'Calibrate HW',
+    org_core_lbl: '01 · COMPUTE HEART',
+    org_simd_lbl: '02 · SIMD NERVOUS SYSTEM',
+    org_topo_lbl: '03 · TOPOLOGY SKELETON',
+    org_abi_lbl: '04 · C99 ABI & SECURITY',
+    org_plan_lbl: '05 · ADAPTIVE BRAIN',
     nav: {
       overview: 'Command Center', monitor: 'Live Monitor', studio: 'Experiment Studio',
       benchmark: 'Benchmark Lab', matrix: 'Matrix & Reliability', kernels: 'Kernel Library',
@@ -3104,11 +3314,247 @@ function resetUiPrefs() {
 loadUiPrefs();
 
 function restoreSidebarMenu() {
-  try { localStorage.setItem('nvxk_ui_menu', 'full'); } catch (_) {}
   if ($('uiMenuMode')) $('uiMenuMode').value = 'full';
-  document.body.classList.remove('sidebar-hidden');
-  document.body.classList.remove('sidebar-compact');
+  applyUiPrefs(true);
 }
+
+function applyBioEco(enabled, save = true) {
+  document.body.classList.toggle('bio-eco', !!enabled);
+  const btn = $('btnBioEco');
+  if (btn) {
+    btn.textContent = enabled ? 'Eco i3: BẬT' : 'Eco i3: TẮT';
+    btn.classList.toggle('btn-emerald', !!enabled);
+  }
+  if (save) {
+    try { localStorage.setItem('nvxk_bio_eco', enabled ? '1' : '0'); } catch (_) {}
+  }
+  redrawVisibleCharts();
+}
+
+function toggleBioEco() {
+  applyBioEco(!document.body.classList.contains('bio-eco'), true);
+}
+
+function updateBioOrgansAndVitalState() {
+  const d = state.diag;
+  const e = state.eco;
+  const st = state.status;
+  if (!state.connected) {
+    document.body.setAttribute('data-bio-state', 'offline');
+  } else if (st && st.running) {
+    document.body.setAttribute('data-bio-state', 'computing');
+  } else {
+    document.body.setAttribute('data-bio-state', 'idle');
+  }
+  if (d && d.hw) {
+    const hasAvx = !!(d.hw.has_avx2 && d.hw.has_fma);
+    if ($('orgCoreTag')) $('orgCoreTag').textContent = hasAvx ? 'AVX2+ASM' : 'SCALAR';
+    if ($('orgTopoDetail')) {
+      $('orgTopoDetail').textContent = `${d.hw.physical_cores}C/${d.hw.logical_threads}T · L1 ${Math.round(d.hw.l1d_bytes/1024)}K · L2 ${Math.round(d.hw.l2_bytes/1024)}K · L3 ${(d.hw.l3_bytes/1048576).toFixed(1)} MiB`;
+    }
+    if (d.hw.physical_cores <= 2 && localStorage.getItem('nvxk_bio_eco') === null) {
+      applyBioEco(true, false);
+    }
+  }
+  if (e && e.simd) {
+    if ($('orgSimdTag')) $('orgSimdTag').textContent = e.simd.active_target || 'SCALAR';
+    if ($('orgSimdDetail')) {
+      $('orgSimdDetail').textContent = `${e.simd.backend || 'Highway'} · f32=${e.simd.lanes_f32 || 1} làn · f64=${e.simd.lanes_f64 || 1} làn`;
+    }
+  }
+  if (d && d.profile && d.hw) {
+    const peakMt = Math.max(1, (d.profile.peak_gflops_1t || 90) * Math.max(1, d.hw.physical_cores || 1));
+    const bw = Math.max(1, d.profile.mem_bandwidth_gbs || 18);
+    if ($('orgPlanTag')) $('orgPlanTag').textContent = d.profile.calibrated ? 'CALIBRATED' : 'DEFAULT';
+    if ($('orgPlanDetail')) {
+      $('orgPlanDetail').textContent = `Điểm gãy ${fmt(peakMt / bw, 1)} FLOP/B · Trần ${fmt(peakMt, 0)} GF · BW ${fmt(bw, 1)} GB/s`;
+    }
+  }
+}
+
+(function bindBiopunkEnhancements() {
+  const kbBar = $('kbCategoryBar');
+  if (kbBar) {
+    kbBar.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-kb-cat]');
+      if (btn) selectKbCategory(btn.dataset.kbCat);
+    });
+  }
+  const kbList = $('kbListBox');
+  if (kbList) {
+    kbList.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-kb-id]');
+      if (btn) renderKnowledgeArticle(btn.dataset.kbId);
+    });
+  }
+  const savedEco = localStorage.getItem('nvxk_bio_eco');
+  if (savedEco === '1') applyBioEco(true, false);
+  const origRender = window.renderAllStaticAndTables;
+  if (typeof origRender === 'function') {
+    window.renderAllStaticAndTables = function() {
+      origRender();
+      updateBioOrgansAndVitalState();
+    };
+  }
+  const origLive = window.updateLiveIndicators;
+  if (typeof origLive === 'function') {
+    window.updateLiveIndicators = function() {
+      origLive();
+      updateBioOrgansAndVitalState();
+    };
+  }
+})();
+
+function applyBmPreset(m, k, n) {
+  if ($('bmM')) $('bmM').value = m;
+  if ($('bmK')) $('bmK').value = k;
+  if ($('bmN')) $('bmN').value = n;
+}
+
+function drawPlannerVisuals() {
+  const s = window._lastPlanSnap;
+  if (!s) return;
+  const eb = s.precision === 'f64' ? 8 : 4;
+  const hw = (state.diag && state.diag.hw) ? state.diag.hw : { l1d_bytes: 32768, l2_bytes: 262144, l3_bytes: 8388608 };
+  const aTileBytes = Math.min(s.M, s.mc || s.M) * Math.min(s.K, s.kc || s.K) * eb;
+  const isDb = (s.axis === 'AxisM' && s.threads > 1 && s.K > (s.kc || s.K));
+  const bTileBytes = Math.min(s.K, s.kc || s.K) * Math.min(s.N, s.nc || s.N) * eb * (isDb ? 2 : 1);
+  const budBytes = Math.max(1, s.budget_kb * 1024);
+
+  const l2Pct = Math.min(100, (aTileBytes / Math.max(1, hw.l2_bytes)) * 100);
+  const l3Pct = Math.min(100, (bTileBytes / Math.max(1, hw.l3_bytes)) * 100);
+  const budPct = Math.min(100, ((s.ws_bytes || 0) / budBytes) * 100);
+  if ($('plL2Pct')) $('plL2Pct').textContent = `${fmt(aTileBytes / 1024, 0)} KiB (${fmt(l2Pct, 0)}%)`;
+  if ($('plL2Fill')) $('plL2Fill').style.width = `${l2Pct}%`;
+  if ($('plL3Pct')) $('plL3Pct').textContent = `${fmt(bTileBytes / 1024, 0)} KiB (${fmt(l3Pct, 0)}%)`;
+  if ($('plL3Fill')) $('plL3Fill').style.width = `${l3Pct}%`;
+  if ($('plBudPct')) $('plBudPct').textContent = `${fmt((s.ws_bytes || 0) / 1024, 0)} KiB (${fmt(budPct, 1)}%)`;
+  if ($('plBudFill')) $('plBudFill').style.width = `${budPct}%`;
+  if ($('plTileDiagramMeta')) {
+    $('plTileDiagramMeta').textContent = isDb
+      ? `AxisM Double-Buffered B_packed [Slot 0 | Slot 1] · ${s.threads}T`
+      : `${s.axis || 'Auto'} · ${s.threads}T · ${s.precision === 'f64' ? '6×8' : '6×16'} Micro-Kernel`;
+  }
+
+  const p1 = prepCanvas('cvPlannerTiles');
+  if (p1) {
+    const { ctx, w, h } = p1;
+    ctx.font = '10.5px ' + cssVar('--mono');
+    const boxH = Math.min(120, h - 72);
+    const boxW = Math.min(130, (w - 110) / 3);
+    const y0 = 32;
+    const gap = Math.max(24, (w - 3 * boxW) / 4);
+    const xA = gap, xB = gap * 2 + boxW, xC = gap * 3 + boxW * 2;
+
+    const drawMat = (x, y, bw, bh, title, sub, fillColor, fracX, fracY, tileLbl, doubleBuf) => {
+      ctx.fillStyle = cssVar('--bg-sub');
+      ctx.strokeStyle = cssVar('--line-hi');
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(x, y, bw, bh);
+      ctx.strokeRect(x, y, bw, bh);
+
+      const tw = Math.max(14, bw * Math.min(1, fracX));
+      const th = Math.max(14, bh * Math.min(1, fracY));
+      ctx.fillStyle = fillColor;
+      ctx.fillRect(x + 2, y + 2, tw - 4, th - 4);
+      if (doubleBuf && tw < bw - 14) {
+        ctx.strokeStyle = cssVar('--emerald');
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(x + tw + 2, y + 2, Math.min(tw - 4, bw - tw - 4), th - 4);
+        ctx.setLineDash([]);
+      }
+      ctx.fillStyle = cssVar('--txt');
+      ctx.textAlign = 'center';
+      ctx.fillText(title, x + bw / 2, y - 10);
+      ctx.fillStyle = cssVar('--txt-dim');
+      ctx.fillText(sub, x + bw / 2, y + bh + 15);
+      ctx.fillStyle = cssVar('--bg-void');
+      ctx.font = 'bold 9.5px ' + cssVar('--mono');
+      ctx.fillText(tileLbl, x + tw / 2, y + th / 2 + 3);
+      ctx.font = '10.5px ' + cssVar('--mono');
+    };
+
+    const fMC = (s.mc || s.M) / Math.max(1, s.M);
+    const fKC = (s.kc || s.K) / Math.max(1, s.K);
+    const fNC = (s.nc || s.N) / Math.max(1, s.N);
+    drawMat(xA, y0, boxW, boxH, `A (${s.M}×${s.K})`, `A_packed → L2`, cssVar('--cyan'), fKC, fMC, `MC×KC`, false);
+    drawMat(xB, y0, boxW, boxH, `B (${s.K}×${s.N})`, isDb ? `B_packed ×2 → L3` : `B_packed → L3`, cssVar('--violet'), fNC, fKC, isDb ? `2×KC×NC` : `KC×NC`, isDb);
+    drawMat(xC, y0, boxW, boxH, `C (${s.M}×${s.N})`, `AVX2 Regs (${s.precision === 'f64' ? '6×8' : '6×16'})`, cssVar('--emerald'), Math.max(0.28, fNC * 0.5), Math.max(0.28, fMC * 0.5), `6×${s.precision === 'f64' ? '8' : '16'}`, false);
+
+    ctx.fillStyle = cssVar('--cyan');
+    ctx.font = 'bold 16px ' + cssVar('--mono');
+    ctx.textAlign = 'center';
+    ctx.fillText('×', (xA + boxW + xB) / 2, y0 + boxH / 2 + 5);
+    ctx.fillText('=', (xB + boxW + xC) / 2, y0 + boxH / 2 + 5);
+    ctx.textAlign = 'left';
+  }
+
+  const p2 = prepCanvas('cvPlannerTiming');
+  if (p2) {
+    const { ctx, w, h } = p2;
+    ctx.font = '10.5px ' + cssVar('--mono');
+    const items = [
+      { label: 'Dự đoán 1T', val: s.predicted_1t_us || 0, color: cssVar('--violet') },
+      { label: `Dự đoán ${s.threads}T`, val: s.predicted_us || 0, color: cssVar('--cyan'), sub: s.omp_overhead_us || 0 }
+    ];
+    if (s.actual_us !== null) {
+      items.push({ label: 'Thực đo CPU', val: s.actual_us, color: s.actual_pass ? cssVar('--emerald') : cssVar('--crimson') });
+    }
+    const maxV = Math.max(1, ...items.map(it => it.val));
+    const maxLW = Math.max(82, ...items.map(it => ctx.measureText(it.label).width));
+    const rightStrs = items.map(it => `${fmt(it.val, 1)} µs`);
+    const maxRW = Math.max(66, ...rightStrs.map(str => ctx.measureText(str).width));
+    const pad = { l: Math.ceil(maxLW) + 12, r: Math.ceil(maxRW) + 16, t: 24, b: 20 };
+    const plotW = Math.max(40, w - pad.l - pad.r);
+    const plotH = Math.max(40, h - pad.t - pad.b);
+    const slotH = plotH / items.length;
+    const barH = Math.min(24, slotH * 0.55);
+
+    items.forEach((it, i) => {
+      const cy = pad.t + i * slotH + slotH / 2;
+      const bw = Math.max(3, (it.val / maxV) * plotW);
+      ctx.fillStyle = 'rgba(255,255,255,0.04)';
+      ctx.fillRect(pad.l, cy - barH / 2, plotW, barH);
+      ctx.fillStyle = it.color;
+      ctx.fillRect(pad.l, cy - barH / 2, bw, barH);
+      if (it.sub && it.sub > 0) {
+        const ow = Math.min(bw, (it.sub / maxV) * plotW);
+        ctx.fillStyle = cssVar('--amber');
+        ctx.fillRect(pad.l + bw - ow, cy - barH / 2, ow, barH);
+      }
+      ctx.fillStyle = cssVar('--txt-dim');
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(it.label, pad.l - 8, cy);
+      ctx.fillStyle = cssVar('--txt');
+      ctx.textAlign = 'left';
+      ctx.fillText(rightStrs[i], pad.l + bw + 6, cy);
+    });
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = cssVar('--amber');
+    ctx.fillText(`■ Chi phí OpenMP: ${fmt(s.omp_overhead_us || 0, 1)} µs`, 8, h - 6);
+  }
+
+  if (s.actual_us !== null) {
+    const errPct = (s.predicted_us > 0 && s.actual_us > 0) ? Math.abs(s.actual_us - s.predicted_us) / s.actual_us * 100.0 : 0;
+    if ($('plTimingBadge')) $('plTimingBadge').textContent = `${fmt(s.actual_gflops, 1)} GFLOPS · ${s.actual_pass ? 'PASS' : 'FAIL'}`;
+    if ($('plLiveVerdict')) {
+      $('plLiveVerdict').innerHTML = `Thực đo: <b style="color:var(--emerald)">${fmt(s.actual_us, 1)} µs (${fmt(s.actual_gflops, 2)} GF)</b> · Độ lệch mô hình: <b>${fmt(errPct, 1)}%</b> · Sai số: ${Number(s.actual_err).toExponential(2)}`;
+    }
+  } else {
+    if ($('plTimingBadge')) $('plTimingBadge').textContent = `Dự đoán ${fmt(s.predicted_us, 1)} µs (${s.threads}T)`;
+  }
+}
+
+(function hookPlannerRedraw() {
+  const origRedraw = window.redrawVisibleCharts;
+  if (typeof origRedraw === 'function') {
+    window.redrawVisibleCharts = function() {
+      origRedraw();
+      if (state.activeView === 'planner') drawPlannerVisuals();
+    };
+  }
+})();
 </script>
 </body>
 </html>

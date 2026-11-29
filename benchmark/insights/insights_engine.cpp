@@ -47,7 +47,7 @@ std::vector<EngineeringInsight> generate_engineering_insights(
             "Đỉnh 1T=" + fmt_dbl(diag.profile.peak_gflops_1t, 1) + " GFLOPS (mặc định), Băng thông=" +
                 fmt_dbl(diag.profile.mem_bandwidth_gbs, 1) + " GB/s",
             "Các ngưỡng phân luồng và phân khối Cache của Bộ lập lịch đang dùng tham số mặc định, chưa đo trên máy này.",
-            "Bấm nút 'Hiệu chuẩn CPU' (~200 ms) trên thanh công cụ để đo đỉnh 1 nhân, băng thông RAM và chi phí OpenMP thực tế."
+            "Bấm nút 'Hiệu chuẩn' (~200 ms) trên thanh công cụ để đo đỉnh 1 nhân, băng thông RAM và chi phí OpenMP thực tế."
         });
     }
 
@@ -69,7 +69,7 @@ std::vector<EngineeringInsight> generate_engineering_insights(
             "info", "Chưa kiểm chứng",
             "0 lượt đo trong phiên hiện tại",
             "Chưa có kernel tính toán nào được chạy đo trong phiên làm việc này.",
-            "Hãy chạy thí nghiệm tại Experiment Studio hoặc Phòng Benchmark để sinh biểu đồ và phân tích so sánh."
+            "Hãy chạy thí nghiệm tại tab Benchmark để sinh biểu đồ và phân tích so sánh."
         });
         return out;
     }
@@ -212,7 +212,7 @@ std::vector<EngineeringInsight> generate_engineering_insights(
             "Đo trên kích thước " + std::to_string(best_row->M) + "×" + std::to_string(best_row->K) +
                 "×" + std::to_string(best_row->N) + " (" + best_row->precision + ", " +
                 std::to_string(best_row->threads_used) + " luồng).",
-            "Xem chi tiết phân vị P95 và đường cong mở rộng đa luồng tại Phòng Benchmark hoặc Experiment Studio."
+            "Xem chi tiết phân vị P95 và đường cong mở rộng đa luồng tại tab Benchmark."
         });
     }
 

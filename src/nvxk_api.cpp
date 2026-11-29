@@ -1092,7 +1092,7 @@ NVXK_API int nvxk_dtrsm_lower_left(int unit_diag, size_t M, size_t N,
 
 NVXK_API int nvxk_svec_add(const float* a, const float* b, float* out, size_t n) {
     try {
-        nvxk::simd::add(a, b, out, n);
+        nvxk::simd::vec_add(a, b, out, n);
         set_c_error("");
         return NVXK_OK;
     } catch (const std::invalid_argument& e) {
@@ -1121,7 +1121,7 @@ NVXK_API int nvxk_svec_dot(const float* a, const float* b, size_t n, float* out_
 
 NVXK_API int nvxk_sgelu(const float* x, float* y, size_t n) {
     try {
-        nvxk::simd::gelu(x, y, n);
+        nvxk::simd::gelu_approx(x, y, n);
         set_c_error("");
         return NVXK_OK;
     } catch (const std::invalid_argument& e) {
