@@ -31,3 +31,5 @@ InstallationLog.txt
 dist_portable/
 *.patch
 nvxk_*.xml
+
+*.zip
