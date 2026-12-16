@@ -13,7 +13,7 @@
 // ============================================================================
 // Phase 5/6: Hardware Discovery, Workload Analysis, Planner & Workspace Types
 // ============================================================================
-// Library version constants (v5.0.0)
+// Library version constants (v5)
 #define NVXK_CPP_VERSION_MAJOR 5
 #define NVXK_CPP_VERSION_MINOR 0
 #define NVXK_CPP_VERSION_PATCH 0
@@ -102,6 +102,7 @@ struct XK_WorkloadDesc {
     size_t memory_budget_bytes;  // 0 = inherit workspace budget (default 64 MiB)
     XK_ExecMode mode;
     int manual_threads;          // used when mode == Manual (<=0 -> 1)
+    int max_threads;             // optional ceiling when mode == Auto (<=0 -> unlimited)
     size_t manual_mc;            // 0 = auto
     size_t manual_kc;            // 0 = auto
     size_t manual_nc;            // 0 = auto
@@ -117,6 +118,7 @@ struct XK_WorkloadDesc {
           memory_budget_bytes(0),
           mode(XK_ExecMode::Auto),
           manual_threads(1),
+          max_threads(0),
           manual_mc(0),
           manual_kc(0),
           manual_nc(0),

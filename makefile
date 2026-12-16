@@ -1,4 +1,4 @@
-# NVXK Unified Computing Engine v5.0.0 — Portable Makefile
+# NVXK Unified Computing Engine v5 — Portable Makefile
 CXX ?= g++
 CC  ?= gcc
 NO_OMP ?= 0

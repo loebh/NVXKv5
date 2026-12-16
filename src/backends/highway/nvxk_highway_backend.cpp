@@ -8,6 +8,20 @@
 #include <stdexcept>
 #include <string>
 
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
+
+#if (defined(__GNUC__) || defined(__clang__)) && \
+    (defined(__i386__) || defined(__x86_64__))
+#include <immintrin.h>
+#define NVXK_NATIVE_X86_AVX2 1
+#define NVXK_NATIVE_AVX2 __attribute__((target("avx2")))
+#else
+#define NVXK_NATIVE_X86_AVX2 0
+#define NVXK_NATIVE_AVX2
+#endif
+
 #if defined(NVXK_ENABLE_HIGHWAY)
 #undef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "backends/highway/nvxk_highway_kernels-inl.h"
@@ -79,6 +93,105 @@ inline bool should_use_highway(size_t n, BackendKind requested) {
 #endif
 }
 
+#if NVXK_NATIVE_X86_AVX2
+inline bool should_use_native_avx2(size_t n, BackendKind requested) {
+    if (n < 32 || requested == BackendKind::Scalar) return false;
+    if (requested == BackendKind::Highway) return false;
+    const RuntimeConfig cfg = get_runtime_config();
+    if (cfg.vector_backend == BackendKind::Scalar) return false;
+    if (cfg.vector_backend == BackendKind::Highway) return false;
+    static const bool supported = []() {
+        __builtin_cpu_init();
+        return __builtin_cpu_supports("avx2") != 0;
+    }();
+    return supported;
+}
+
+static NVXK_NATIVE_AVX2 void native_vec_add_avx2_f32(const float* a, const float* b, float* c, size_t n) {
+    size_t i = 0;
+    for (; i + 31 < n; i += 32) {
+        _mm256_storeu_ps(c + i,      _mm256_add_ps(_mm256_loadu_ps(a + i),      _mm256_loadu_ps(b + i)));
+        _mm256_storeu_ps(c + i + 8,  _mm256_add_ps(_mm256_loadu_ps(a + i + 8),  _mm256_loadu_ps(b + i + 8)));
+        _mm256_storeu_ps(c + i + 16, _mm256_add_ps(_mm256_loadu_ps(a + i + 16), _mm256_loadu_ps(b + i + 16)));
+        _mm256_storeu_ps(c + i + 24, _mm256_add_ps(_mm256_loadu_ps(a + i + 24), _mm256_loadu_ps(b + i + 24)));
+    }
+    for (; i + 7 < n; i += 8) {
+        _mm256_storeu_ps(c + i, _mm256_add_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i)));
+    }
+    for (; i < n; ++i) c[i] = a[i] + b[i];
+}
+
+static NVXK_NATIVE_AVX2 void native_vec_add_avx2_f64(const double* a, const double* b, double* c, size_t n) {
+    size_t i = 0;
+    for (; i + 15 < n; i += 16) {
+        _mm256_storeu_pd(c + i,      _mm256_add_pd(_mm256_loadu_pd(a + i),      _mm256_loadu_pd(b + i)));
+        _mm256_storeu_pd(c + i + 4,  _mm256_add_pd(_mm256_loadu_pd(a + i + 4),  _mm256_loadu_pd(b + i + 4)));
+        _mm256_storeu_pd(c + i + 8,  _mm256_add_pd(_mm256_loadu_pd(a + i + 8),  _mm256_loadu_pd(b + i + 8)));
+        _mm256_storeu_pd(c + i + 12, _mm256_add_pd(_mm256_loadu_pd(a + i + 12), _mm256_loadu_pd(b + i + 12)));
+    }
+    for (; i + 3 < n; i += 4) {
+        _mm256_storeu_pd(c + i, _mm256_add_pd(_mm256_loadu_pd(a + i), _mm256_loadu_pd(b + i)));
+    }
+    for (; i < n; ++i) c[i] = a[i] + b[i];
+}
+
+static NVXK_NATIVE_AVX2 void native_vec_sub_avx2_f32(const float* a, const float* b, float* c, size_t n) {
+    size_t i = 0;
+    for (; i + 31 < n; i += 32) {
+        _mm256_storeu_ps(c + i,      _mm256_sub_ps(_mm256_loadu_ps(a + i),      _mm256_loadu_ps(b + i)));
+        _mm256_storeu_ps(c + i + 8,  _mm256_sub_ps(_mm256_loadu_ps(a + i + 8),  _mm256_loadu_ps(b + i + 8)));
+        _mm256_storeu_ps(c + i + 16, _mm256_sub_ps(_mm256_loadu_ps(a + i + 16), _mm256_loadu_ps(b + i + 16)));
+        _mm256_storeu_ps(c + i + 24, _mm256_sub_ps(_mm256_loadu_ps(a + i + 24), _mm256_loadu_ps(b + i + 24)));
+    }
+    for (; i + 7 < n; i += 8) {
+        _mm256_storeu_ps(c + i, _mm256_sub_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i)));
+    }
+    for (; i < n; ++i) c[i] = a[i] - b[i];
+}
+
+static NVXK_NATIVE_AVX2 void native_vec_sub_avx2_f64(const double* a, const double* b, double* c, size_t n) {
+    size_t i = 0;
+    for (; i + 15 < n; i += 16) {
+        _mm256_storeu_pd(c + i,      _mm256_sub_pd(_mm256_loadu_pd(a + i),      _mm256_loadu_pd(b + i)));
+        _mm256_storeu_pd(c + i + 4,  _mm256_sub_pd(_mm256_loadu_pd(a + i + 4),  _mm256_loadu_pd(b + i + 4)));
+        _mm256_storeu_pd(c + i + 8,  _mm256_sub_pd(_mm256_loadu_pd(a + i + 8),  _mm256_loadu_pd(b + i + 8)));
+        _mm256_storeu_pd(c + i + 12, _mm256_sub_pd(_mm256_loadu_pd(a + i + 12), _mm256_loadu_pd(b + i + 12)));
+    }
+    for (; i + 3 < n; i += 4) {
+        _mm256_storeu_pd(c + i, _mm256_sub_pd(_mm256_loadu_pd(a + i), _mm256_loadu_pd(b + i)));
+    }
+    for (; i < n; ++i) c[i] = a[i] - b[i];
+}
+
+static NVXK_NATIVE_AVX2 void native_vec_mul_avx2_f32(const float* a, const float* b, float* c, size_t n) {
+    size_t i = 0;
+    for (; i + 31 < n; i += 32) {
+        _mm256_storeu_ps(c + i,      _mm256_mul_ps(_mm256_loadu_ps(a + i),      _mm256_loadu_ps(b + i)));
+        _mm256_storeu_ps(c + i + 8,  _mm256_mul_ps(_mm256_loadu_ps(a + i + 8),  _mm256_loadu_ps(b + i + 8)));
+        _mm256_storeu_ps(c + i + 16, _mm256_mul_ps(_mm256_loadu_ps(a + i + 16), _mm256_loadu_ps(b + i + 16)));
+        _mm256_storeu_ps(c + i + 24, _mm256_mul_ps(_mm256_loadu_ps(a + i + 24), _mm256_loadu_ps(b + i + 24)));
+    }
+    for (; i + 7 < n; i += 8) {
+        _mm256_storeu_ps(c + i, _mm256_mul_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i)));
+    }
+    for (; i < n; ++i) c[i] = a[i] * b[i];
+}
+
+static NVXK_NATIVE_AVX2 void native_vec_mul_avx2_f64(const double* a, const double* b, double* c, size_t n) {
+    size_t i = 0;
+    for (; i + 15 < n; i += 16) {
+        _mm256_storeu_pd(c + i,      _mm256_mul_pd(_mm256_loadu_pd(a + i),      _mm256_loadu_pd(b + i)));
+        _mm256_storeu_pd(c + i + 4,  _mm256_mul_pd(_mm256_loadu_pd(a + i + 4),  _mm256_loadu_pd(b + i + 4)));
+        _mm256_storeu_pd(c + i + 8,  _mm256_mul_pd(_mm256_loadu_pd(a + i + 8),  _mm256_loadu_pd(b + i + 8)));
+        _mm256_storeu_pd(c + i + 12, _mm256_mul_pd(_mm256_loadu_pd(a + i + 12), _mm256_loadu_pd(b + i + 12)));
+    }
+    for (; i + 3 < n; i += 4) {
+        _mm256_storeu_pd(c + i, _mm256_mul_pd(_mm256_loadu_pd(a + i), _mm256_loadu_pd(b + i)));
+    }
+    for (; i < n; ++i) c[i] = a[i] * b[i];
+}
+#endif
+
 inline void check_ptr(const void* p, size_t n, const char* caller) {
     if (n > 0 && p == nullptr) {
         throw std::invalid_argument(std::string(caller) + ": null pointer with non-zero length");
@@ -122,6 +235,12 @@ SimdInfo query_info() {
 void vec_add(const float* a, const float* b, float* c, size_t n, BackendKind backend) {
     check_ptr(a, n, "vec_add"); check_ptr(b, n, "vec_add"); check_ptr(c, n, "vec_add");
     if (n == 0) return;
+#if NVXK_NATIVE_X86_AVX2
+    if (should_use_native_avx2(n, backend)) {
+        native_vec_add_avx2_f32(a, b, c, n);
+        return;
+    }
+#endif
 #if !defined(NVXK_ENABLE_HIGHWAY)
     (void)backend;
 #else
@@ -133,6 +252,12 @@ void vec_add(const float* a, const float* b, float* c, size_t n, BackendKind bac
 void vec_add(const double* a, const double* b, double* c, size_t n, BackendKind backend) {
     check_ptr(a, n, "vec_add"); check_ptr(b, n, "vec_add"); check_ptr(c, n, "vec_add");
     if (n == 0) return;
+#if NVXK_NATIVE_X86_AVX2
+    if (should_use_native_avx2(n, backend)) {
+        native_vec_add_avx2_f64(a, b, c, n);
+        return;
+    }
+#endif
 #if !defined(NVXK_ENABLE_HIGHWAY)
     (void)backend;
 #else
@@ -144,6 +269,12 @@ void vec_add(const double* a, const double* b, double* c, size_t n, BackendKind 
 void vec_sub(const float* a, const float* b, float* c, size_t n, BackendKind backend) {
     check_ptr(a, n, "vec_sub"); check_ptr(b, n, "vec_sub"); check_ptr(c, n, "vec_sub");
     if (n == 0) return;
+#if NVXK_NATIVE_X86_AVX2
+    if (should_use_native_avx2(n, backend)) {
+        native_vec_sub_avx2_f32(a, b, c, n);
+        return;
+    }
+#endif
 #if !defined(NVXK_ENABLE_HIGHWAY)
     (void)backend;
 #else
@@ -155,6 +286,12 @@ void vec_sub(const float* a, const float* b, float* c, size_t n, BackendKind bac
 void vec_sub(const double* a, const double* b, double* c, size_t n, BackendKind backend) {
     check_ptr(a, n, "vec_sub"); check_ptr(b, n, "vec_sub"); check_ptr(c, n, "vec_sub");
     if (n == 0) return;
+#if NVXK_NATIVE_X86_AVX2
+    if (should_use_native_avx2(n, backend)) {
+        native_vec_sub_avx2_f64(a, b, c, n);
+        return;
+    }
+#endif
 #if !defined(NVXK_ENABLE_HIGHWAY)
     (void)backend;
 #else
@@ -166,6 +303,12 @@ void vec_sub(const double* a, const double* b, double* c, size_t n, BackendKind 
 void vec_mul(const float* a, const float* b, float* c, size_t n, BackendKind backend) {
     check_ptr(a, n, "vec_mul"); check_ptr(b, n, "vec_mul"); check_ptr(c, n, "vec_mul");
     if (n == 0) return;
+#if NVXK_NATIVE_X86_AVX2
+    if (should_use_native_avx2(n, backend)) {
+        native_vec_mul_avx2_f32(a, b, c, n);
+        return;
+    }
+#endif
 #if !defined(NVXK_ENABLE_HIGHWAY)
     (void)backend;
 #else
@@ -177,6 +320,12 @@ void vec_mul(const float* a, const float* b, float* c, size_t n, BackendKind bac
 void vec_mul(const double* a, const double* b, double* c, size_t n, BackendKind backend) {
     check_ptr(a, n, "vec_mul"); check_ptr(b, n, "vec_mul"); check_ptr(c, n, "vec_mul");
     if (n == 0) return;
+#if NVXK_NATIVE_X86_AVX2
+    if (should_use_native_avx2(n, backend)) {
+        native_vec_mul_avx2_f64(a, b, c, n);
+        return;
+    }
+#endif
 #if !defined(NVXK_ENABLE_HIGHWAY)
     (void)backend;
 #else
@@ -441,15 +590,30 @@ void gemv(size_t M, size_t K, float alpha, const float* A, size_t lda,
     if (K > 0) { check_ptr(A, M * K, "gemv"); check_ptr(x, K, "gemv"); }
     check_ptr(y, M, "gemv");
     if (lda < K) throw std::invalid_argument("gemv: lda < K");
-    (void)max_threads_override;
 #if !defined(NVXK_ENABLE_HIGHWAY)
     (void)backend;
 #else
     if (should_use_highway(K, backend)) {
-        HWY_DYNAMIC_DISPATCH(GemvF32)(M, K, alpha, A, lda, x, beta, y);
+        HWY_DYNAMIC_DISPATCH(GemvF32)(M, K, alpha, A, lda, x, beta, y, max_threads_override);
         return;
     }
 #endif
+#if defined(_OPENMP)
+    const bool use_omp_scalar = (max_threads_override > 1 && M >= 64 &&
+                                 M <= static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max()));
+    const int nth = use_omp_scalar ? std::min(max_threads_override, omp_get_max_threads()) : 1;
+    const std::ptrdiff_t m_signed = static_cast<std::ptrdiff_t>(M);
+#pragma omp parallel for schedule(static) num_threads(nth) if(use_omp_scalar)
+    for (std::ptrdiff_t i_s = 0; i_s < m_signed; ++i_s) {
+        const size_t i = static_cast<size_t>(i_s);
+        double acc = 0.0;
+        const float* row = A + i * lda;
+        for (size_t k = 0; k < K; ++k) acc += static_cast<double>(row[k]) * static_cast<double>(x[k]);
+        y[i] = (beta == 0.0f) ? static_cast<float>(alpha * acc)
+                              : static_cast<float>(alpha * acc + beta * y[i]);
+    }
+#else
+    (void)max_threads_override;
     for (size_t i = 0; i < M; ++i) {
         double acc = 0.0;
         const float* row = A + i * lda;
@@ -457,6 +621,7 @@ void gemv(size_t M, size_t K, float alpha, const float* A, size_t lda,
         y[i] = (beta == 0.0f) ? static_cast<float>(alpha * acc)
                               : static_cast<float>(alpha * acc + beta * y[i]);
     }
+#endif
 }
 
 void gemv(size_t M, size_t K, double alpha, const double* A, size_t lda,
@@ -466,21 +631,36 @@ void gemv(size_t M, size_t K, double alpha, const double* A, size_t lda,
     if (K > 0) { check_ptr(A, M * K, "gemv"); check_ptr(x, K, "gemv"); }
     check_ptr(y, M, "gemv");
     if (lda < K) throw std::invalid_argument("gemv: lda < K");
-    (void)max_threads_override;
 #if !defined(NVXK_ENABLE_HIGHWAY)
     (void)backend;
 #else
     if (should_use_highway(K, backend)) {
-        HWY_DYNAMIC_DISPATCH(GemvF64)(M, K, alpha, A, lda, x, beta, y);
+        HWY_DYNAMIC_DISPATCH(GemvF64)(M, K, alpha, A, lda, x, beta, y, max_threads_override);
         return;
     }
 #endif
+#if defined(_OPENMP)
+    const bool use_omp_scalar = (max_threads_override > 1 && M >= 64 &&
+                                 M <= static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max()));
+    const int nth = use_omp_scalar ? std::min(max_threads_override, omp_get_max_threads()) : 1;
+    const std::ptrdiff_t m_signed = static_cast<std::ptrdiff_t>(M);
+#pragma omp parallel for schedule(static) num_threads(nth) if(use_omp_scalar)
+    for (std::ptrdiff_t i_s = 0; i_s < m_signed; ++i_s) {
+        const size_t i = static_cast<size_t>(i_s);
+        double acc = 0.0;
+        const double* row = A + i * lda;
+        for (size_t k = 0; k < K; ++k) acc += row[k] * x[k];
+        y[i] = (beta == 0.0) ? (alpha * acc) : (alpha * acc + beta * y[i]);
+    }
+#else
+    (void)max_threads_override;
     for (size_t i = 0; i < M; ++i) {
         double acc = 0.0;
         const double* row = A + i * lda;
         for (size_t k = 0; k < K; ++k) acc += row[k] * x[k];
         y[i] = (beta == 0.0) ? (alpha * acc) : (alpha * acc + beta * y[i]);
     }
+#endif
 }
 
 }  // namespace simd

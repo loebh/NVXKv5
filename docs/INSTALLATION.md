@@ -1,4 +1,4 @@
-# NVXK v3.0 Installation Guide
+# NVXK V5.0.0 Installation Guide
 
 ## System Requirements
 - **CPU**: Any 64-bit x86-64 CPU (AVX2+FMA recommended for SIMD acceleration; older CPUs and ARM/non-x86 automatically use portable scalar fallback).

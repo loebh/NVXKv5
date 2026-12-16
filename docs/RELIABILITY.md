@@ -1,6 +1,6 @@
 # Kỹ thuật Độ tin cậy và An toàn Hệ thống (Reliability Engineering)
 
-Tài liệu này tóm tắt các cơ chế đảm bảo độ tin cậy đã được triển khai và kiểm chứng trong mã nguồn **NVXK v2**, cùng những giới hạn cần lưu ý khi đưa vào sử dụng thực tế.
+Tài liệu này tóm tắt các cơ chế đảm bảo độ tin cậy đã được triển khai và kiểm chứng trong mã nguồn **NVXK V5.0.0**, cùng những giới hạn cần lưu ý khi đưa vào sử dụng thực tế.
 
 ## 1. Các Cơ chế Đã Triển khai và Xác minh
 

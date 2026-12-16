@@ -159,6 +159,12 @@ XK_ExecutionPlan XK_gemm_f64_ex(const double* A, const double* B, double* C,
         return plan;
     }
 
+    if (plan.kernel == XK_KernelKind::Avx2ThinM && XK_has_avx2_fma()) {
+        xk_internal::gemm_avx2_thin_m_f64(A, B, C, M, K, N, plan.threads,
+                                          actual_thread_count);
+        return plan;
+    }
+
     if ((plan.kernel == XK_KernelKind::Avx2Blis6x16 ||
          plan.kernel == XK_KernelKind::Avx2Blis6x16Asm) &&
         XK_has_avx2_fma()) {
@@ -325,7 +331,9 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
             const double* ad = reinterpret_cast<const double*>(A);
             const double* bd = reinterpret_cast<const double*>(B);
             double* cd = reinterpret_cast<double*>(C);
-            if ((plan.kernel == XK_KernelKind::Avx2Blis6x16 ||
+            if (plan.kernel == XK_KernelKind::Avx2ThinM && XK_has_avx2_fma()) {
+                xk_internal::gemm_avx2_thin_m_f64(ad, bd, cd, M, K, N, plan.threads, actual_thread_count);
+            } else if ((plan.kernel == XK_KernelKind::Avx2Blis6x16 ||
                  plan.kernel == XK_KernelKind::Avx2Blis6x16Asm) && XK_has_avx2_fma()) {
                 const bool use_asm = eff_wd.prefer_asm_kernel && XK_has_avx2_asm_kernel();
                 if (plan.threads > 1) {

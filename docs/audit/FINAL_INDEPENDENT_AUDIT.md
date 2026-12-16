@@ -1,12 +1,12 @@
-# FINAL INDEPENDENT AUDIT — NVXK UNIFIED COMPUTING ENGINE v5.0.0 (KHKT Release)
+# FINAL INDEPENDENT AUDIT — NVXK UNIFIED COMPUTING ENGINE v5 (KHKT Release)
 
 ## 1. Verification Summary
 
 - **Architecture Compliance**: **PASS**. NVXK Core owns public API (`include/nvxk*.h*`), hardware profile, planner, workspace, dispatcher, and diagnostics. Zero circular dependencies; zero third-party headers exposed in `include/`.
-- **v5.0.0 Upgrades Verified**:
+- **v5 Upgrades Verified**:
   - `hwy/contrib/math/math-inl.h` fully vectorized `vec_exp`, `vec_sigmoid`, `gelu_approx` (**19.49×**), `softmax` (**10.03×**), `layernorm` (**3.00×**), and OpenMP+Highway `gemv` (**11.53×**) on `AVX3_SPR`.
   - `hwloc 3.0.0a1` synced directly into `XK_detect_hardware()`, OpenMP team pinning (`pin_openmp_team`) wired into `nvxk::dispatch::gemm_*`, and NUMA-aware 64-byte aligned allocator (`alloc_numa_aligned`/`free_numa_aligned`) verified under ASan/UBSan.
-  - Web Workbench updated with live `GET /api/v5/ecosystem` JSON endpoint and embedded v5.0 Ecosystem status panel in `ui/web/index.html`.
+  - Web Workbench updated with live `GET /api/v5/ecosystem` JSON endpoint and embedded v5 Ecosystem status panel in `ui/web/index.html`.
   - Empirical BLIS crossover auto-calibration hook (`nvxk::dispatch::calibrate_blis_crossover()`) implemented.
 - **Compilation & Sanitizers**: **PASS**.
   - All 8 targets compiled with `g++ 12.2.0 -Wall -Wextra`: **0 warnings, 0 errors**.

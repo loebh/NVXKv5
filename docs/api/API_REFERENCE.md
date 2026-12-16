@@ -3,8 +3,8 @@
 ## 1. Kiến trúc Thực tế và Luồng Dữ liệu (Backend & System Integration)
 
 Theo kiểm toán mã nguồn thực tế, NVXK vận hành theo hai luồng kiến trúc song song cùng chia sẻ một lõi duy nhất:
-- **Luồng 1 — Desktop App gốc (`nvxk_desktop.exe`)**: `User → Dear ImGui / ImPlot UI (ui/imgui/) → WorkbenchEngine (C++17) → Core Adapter & Diagnostics → NVXK v2 Core (C++11) → CPU (AVX2+FMA / Scalar)`.
-- **Luồng 2 — Web Workbench (`nvxk_workbench.exe`)**: `User → Browser (ui/web/index.html) → HTTP/1.1 REST JSON (127.0.0.1:8765) → WorkbenchHttpServer (ui/server/) → WorkbenchEngine (C++17) → Core Adapter & Diagnostics → NVXK v2 Core (C++11) → CPU`.
+- **Luồng 1 — Public Core API**: `User → C++ or C ABI (include/nvxk.h, include/nvxk_c.h) → NVXK V5.0.0 Core (C++17) → AVX2+FMA / Scalar / optional backends`.
+- **Luồng 2 — Web Workbench (`nvxk_workbench.exe`)**: `User → Browser (ui/web/index.html) → HTTP/1.1 REST JSON (127.0.0.1:8765) → WorkbenchHttpServer (ui/server/) → WorkbenchEngine (C++17) → Core Adapter & Diagnostics → NVXK V5.0.0 Core`.
 
 ### Giải thích khái niệm nền tảng cho người mới
 - **Frontend**: Giao diện người dùng (`ui/web/index.html` trên trình duyệt hoặc `ui/imgui/` trên cửa sổ Desktop), chỉ hiển thị dữ liệu và nhận thao tác, **không bao giờ tính toán ma trận trực tiếp**.

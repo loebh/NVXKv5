@@ -1,0 +1,5 @@
+# CPU: Intel(R) Core(TM) i7-7700 CPU @ 3.60GHz
+# PhysicalCores: 4 LogicalThreads: 8
+# CacheMode: warm
+M,K,N,algorithm,threads_req,threads_used,min_sec,median_sec,mean_sec,stddev_sec,p95_sec,p99_sec,gflops,workspace_kb,max_rel_err
+512,512,512,omp,4,4,0.0015531875,0.001585003125,0.001626473125,8.140851192e-05,0.001719718125,0.001722488625,169.36,9.9e+02,1.3587e-05

@@ -132,6 +132,49 @@ void test_highway_simd_v5_equivalence() {
         expect_true(std::abs(dd_ref - dd_hwy) <= 1e-11 * std::max(1.0, std::abs(dd_ref)), "simd: dot f64");
     }
 
+    // Native AVX2 elementwise Auto routing must preserve exact add/sub/mul equivalence.
+    {
+        nvxk::RuntimeConfig saved = nvxk::get_runtime_config();
+        nvxk::RuntimeConfig auto_cfg = saved;
+        auto_cfg.vector_backend = nvxk::BackendKind::Auto;
+        nvxk::set_runtime_config(auto_cfg);
+
+        const size_t n = 4096;
+        std::vector<float> a(n, 1.25f), b(n, -0.5f);
+        std::vector<float> c_add_auto(n), c_add_scalar(n);
+        std::vector<float> c_sub_auto(n), c_sub_scalar(n);
+        std::vector<float> c_mul_auto(n), c_mul_scalar(n);
+        nvxk::simd::vec_add(a.data(), b.data(), c_add_auto.data(), n, nvxk::BackendKind::Auto);
+        nvxk::simd::vec_sub(a.data(), b.data(), c_sub_auto.data(), n, nvxk::BackendKind::Auto);
+        nvxk::simd::vec_mul(a.data(), b.data(), c_mul_auto.data(), n, nvxk::BackendKind::Auto);
+        nvxk::simd::vec_add(a.data(), b.data(), c_add_scalar.data(), n, nvxk::BackendKind::Scalar);
+        nvxk::simd::vec_sub(a.data(), b.data(), c_sub_scalar.data(), n, nvxk::BackendKind::Scalar);
+        nvxk::simd::vec_mul(a.data(), b.data(), c_mul_scalar.data(), n, nvxk::BackendKind::Scalar);
+        for (size_t i = 0; i < n; ++i) {
+            expect_true(c_add_auto[i] == c_add_scalar[i], "simd: native add exact equivalence");
+            expect_true(c_sub_auto[i] == c_sub_scalar[i], "simd: native sub exact equivalence");
+            expect_true(c_mul_auto[i] == c_mul_scalar[i], "simd: native mul exact equivalence");
+        }
+        nvxk::set_runtime_config(saved);
+    }
+
+    // Runtime Scalar override must take precedence over Auto native AVX2 routing.
+    {
+        nvxk::RuntimeConfig saved = nvxk::get_runtime_config();
+        nvxk::RuntimeConfig scalar_cfg = saved;
+        scalar_cfg.vector_backend = nvxk::BackendKind::Scalar;
+        nvxk::set_runtime_config(scalar_cfg);
+
+        const size_t n = 4096;
+        std::vector<float> a(n, 1.25f), b(n, -0.5f), c_auto(n), c_scalar(n);
+        nvxk::simd::vec_add(a.data(), b.data(), c_auto.data(), n, nvxk::BackendKind::Auto);
+        nvxk::simd::vec_add(a.data(), b.data(), c_scalar.data(), n, nvxk::BackendKind::Scalar);
+        for (size_t i = 0; i < n; ++i) {
+            expect_true(c_auto[i] == c_scalar[i], "simd: Scalar runtime override suppresses native vec_add");
+        }
+        nvxk::set_runtime_config(saved);
+    }
+
     // Parallel GEMV test (M >= 64, M*K >= 65536)
     const size_t M = 131, K = 521;
     std::vector<float> A(M * K), x(K), y_ref(M, 0.5f), y_hwy(M, 0.5f);
@@ -143,7 +186,7 @@ void test_highway_simd_v5_equivalence() {
         expect_true(std::abs(y_ref[i] - y_hwy[i]) <= 1e-3f * std::max(1.0f, std::abs(y_ref[i])), "simd: parallel gemv f32");
     }
 
-    std::cout << "[OK] Highway v5.0 SIMD tests (add/sub/mul/exp/sigmoid/gelu/softmax/layernorm/dot/gemv on "
+    std::cout << "[OK] Highway v5 SIMD tests (add/sub/mul/exp/sigmoid/gelu/softmax/layernorm/dot/gemv on "
               << info.active_target << ", f32_lanes=" << info.lanes_f32 << ")\n";
 }
 
@@ -245,6 +288,7 @@ int main() {
         nvxk::simd::layernorm(x.data(), y.data(), x.size(), 0.0f, nullptr, nullptr, nvxk::BackendKind::Auto);
         for (float v : y) {
             assert(std::isfinite(v) && std::fabs(v) < 1e-6f);
+            (void)v;
         }
     }
 
@@ -270,6 +314,7 @@ int main() {
         nvxk::simd::softmax(neg_inf.data(), y.data(), neg_inf.size(), nvxk::BackendKind::Auto);
         for (float v : y) {
             assert(std::isfinite(v) && v == 0.0f);
+            (void)v;
         }
         std::vector<float> pos_inf(8, 0.0f);
         pos_inf[1] = std::numeric_limits<float>::infinity();
@@ -280,6 +325,7 @@ int main() {
             assert(std::isfinite(y2[i]));
             const float exp_v = (i == 1 || i == 5) ? 0.5f : 0.0f;
             assert(std::fabs(y2[i] - exp_v) < 1e-6f);
+            (void)exp_v;
         }
     }
 
@@ -293,6 +339,7 @@ int main() {
             assert(std::isfinite(y[i]));
             const float expected = (i % 2 == 0) ? 1.0f : -1.0f;
             assert(std::fabs(y[i] - expected) < 1e-3f);
+            (void)expected;
         }
     }
 
@@ -315,10 +362,10 @@ int main() {
             assert(std::fabs(C_intr[i] - C_ref[i]) < 1e-10);
             assert(std::fabs(C_asm[i] - C_ref[i]) < 1e-10);
         }
-        // Version unification check (strict v5.0.0)
+        // Version unification check (strict NVXK V5.0.0)
         assert(std::string(XK_version_string()) == "5.0.0");
     }
 
-    std::cout << "[PASS] All NVXK v5.0.0 Unified Computing Engine integration & numerical tests succeeded.\n";
+    std::cout << "[PASS] All NVXK v5 Unified Computing Engine integration & numerical tests succeeded.\n";
     return 0;
 }

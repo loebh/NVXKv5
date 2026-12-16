@@ -40,7 +40,7 @@ extern "C" {
 #define NVXK_NO_TRANS  0
 #define NVXK_TRANS     1
 
-// Triangular / symmetric flags for BLAS Level-3 C ABI (v5.0+)
+// Triangular / symmetric flags for BLAS Level-3 C ABI (v5)
 #define NVXK_LOWER     0
 #define NVXK_UPPER     1
 #define NVXK_NON_UNIT  0

@@ -17,7 +17,7 @@ namespace {
 
 int resolve_thread_budget(const RuntimeConfig& cfg, int planned_threads) {
     const auto& topo = topology::cached_topology();
-    int t = (cfg.max_threads > 0) ? cfg.max_threads : planned_threads;
+    int t = (cfg.max_threads > 0) ? std::min(planned_threads, cfg.max_threads) : planned_threads;
     t = std::max(1, t);
     if (topo.logical_pus > 0) {
         t = std::min(t, topo.logical_pus);
@@ -105,8 +105,8 @@ DispatchDecision select_gemm_backend(size_t M, size_t N, size_t K,
     XK_WorkloadDesc wd(M, K, N, elem_bytes);
     wd.memory_budget_bytes = cfg.memory_budget_bytes;
     if (cfg.max_threads > 0) {
-        wd.mode = XK_ExecMode::Manual;
-        wd.manual_threads = cfg.max_threads;
+        wd.mode = XK_ExecMode::Auto;
+        wd.max_threads = cfg.max_threads;
     }
     const XK_HardwareProfile prof = XK_get_active_profile();
     dec.native_plan = XK_plan_gemm(wd, prof);
@@ -152,7 +152,7 @@ DispatchDecision select_gemm_backend(size_t M, size_t N, size_t K,
         return dec;
     }
 
-    if (has_native_avx2 && elem_bytes == sizeof(float) && M <= 4 && N >= 16 && K >= 8) {
+    if (has_native_avx2 && (elem_bytes == sizeof(float) || elem_bytes == sizeof(double)) && M <= 4 && N >= 16 && K >= 8) {
         dec.selected_backend = BackendKind::NvxkNative;
         dec.reason = "Thin-M workload (M<=4); routing to NVXK native AVX2 Thin-M kernel";
         return dec;
@@ -244,8 +244,8 @@ DispatchDecision gemm_f32(XK_Layout layout, XK_Transpose trans_a, XK_Transpose t
                                        &wd, workspace, &sp, &dec.threads);
     } else {
         if (cfg.max_threads > 0) {
-            wd.mode = XK_ExecMode::Manual;
-            wd.manual_threads = dec.threads;
+            wd.mode = XK_ExecMode::Auto;
+            wd.max_threads = dec.threads;
         }
         dec.native_plan = XK_gemm_blas(layout, trans_a, trans_b, M, N, K,
                                        alpha, A, lda, B, ldb, beta, C, ldc,
@@ -293,8 +293,8 @@ DispatchDecision gemm_f64(XK_Layout layout, XK_Transpose trans_a, XK_Transpose t
                                        &wd, workspace, &sp, &dec.threads);
     } else {
         if (cfg.max_threads > 0) {
-            wd.mode = XK_ExecMode::Manual;
-            wd.manual_threads = dec.threads;
+            wd.mode = XK_ExecMode::Auto;
+            wd.max_threads = dec.threads;
         }
         dec.native_plan = XK_gemm_blas(layout, trans_a, trans_b, M, N, K,
                                        alpha, A, lda, B, ldb, beta, C, ldc,

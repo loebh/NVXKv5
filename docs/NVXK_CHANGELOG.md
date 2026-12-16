@@ -1,6 +1,11 @@
-# NVXK Changelog — v5.1.0 (Full Audit Remediation & Performance Upgrade)
+# NVXK Changelog — V5.0.0
 
-## [5.0.0] — NVXK Unified Computing Engine v5.0.0 (Audited & Optimized)
+## [V5.0.0] — N-axis square-GEMM, native elementwise SIMD and release synchronization
+- FP32 384–512 square workloads use N-axis in small threaded plans. Verified i7-7700 512³: M-axis 159.885, N-axis 174.545 GFLOPS (+9.17%). Against NumPy/SciPy-OpenBLAS 0.3.34: NVXK 196.91 vs 164.74 GFLOPS (119.5%) for 512³.
+- FP64 512³ 4T M/N test retained M-axis: M 92.974 vs N 87.893 GFLOPS.
+- Native AVX2 add/sub/mul is used for large Auto elementwise vectors; exact add/sub/mul equivalence and Scalar override tests pass.
+
+## [v5] — NVXK Unified Computing Engine v5 (Audited & Optimized)
 ### Critical & High Security / Reliability Fixes (Wave 1)
 - **CRIT-01:** Replaced naive string-find JSON extractors in `ui/server/http_server.cpp` with a compliant RFC 8259 recursive-descent `JsonParser`; unified `/api/matrix_lab/blas` response with `"ok"` + `"success"`.
 - **CRIT-02:** Fixed `state_mutex_` self-deadlock inside `WorkbenchEngine::worker_loop` `catch` block.
@@ -19,4 +24,4 @@
 
 ### UI/UX, Integration & Hygiene (Wave 2 & Wave 4)
 - Connected `nvxk::RuntimeConfig` to Planner/Benchmark/BLAS; fixed `cfgGemmBackend` (`nvxk-native`) + added `POST /api/config/reset`; added `OFFLINE` state detection, `try/catch/finally` guards, KPI reset on `Clear History`, 16×16 Error Heatmap canvas, Log keyword search, session/shape-filtered Scaling Chart, WCAG AA contrast, `:focus-visible`/ARIA, and responsive `<=768px`/`<=480px` horizontal nav (no hamburger menu).
-- Removed stray `InstallationLog.txt`; synced `makefile` (`v5.0.0` + `workbench-test-san`) and `CMakeLists.txt` (`NVXK_PORTABLE_BINARY`, `nvxk_shared` OpenBLAS); locked thread counts in `scripts/bench_vs_openblas.py`; archived original PASS 1–3 untouched in `docs/audit/archive/`.
+- Removed stray `InstallationLog.txt`; synced `makefile` (`v5` + `workbench-test-san`) and `CMakeLists.txt` (`NVXK_PORTABLE_BINARY`, `nvxk_shared` OpenBLAS); locked thread counts in `scripts/bench_vs_openblas.py`; archived original PASS 1–3 untouched in `docs/audit/archive/`.

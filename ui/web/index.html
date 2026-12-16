@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NVXK v5.0 — Native Vector eXecution Kernels</title>
+<title>NVXK V5.0.0 — Native Vector eXecution Kernels</title>
 <style>
   :root {
     /* Tactical Cyberpunk HUD Palette (Ultra-Light, Zero Blur, Core i3 Ready) */
@@ -460,7 +460,7 @@
   <!-- TOP INSTRUMENT BAR -->
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark">NVXK v5</span>
+      <span class="brand-mark">NVXK V5.0.0</span>
       <span class="brand-title">Native Vector eXecution Kernels</span>
       <span class="brand-cpu" id="topCpuBrand">Detecting hardware...</span>
     </div>
@@ -554,7 +554,7 @@
     </div>
 
     <div class="sidebar-footer">
-      <div id="sideVersion">NVXK v5.0.0</div>
+      <div id="sideVersion">NVXK V5.0.0</div>
       <div id="sideSimd">SIMD: querying...</div>
       <div id="sideOverhead">UI Poll: adaptive</div>
     </div>
@@ -1056,7 +1056,7 @@
     <section class="view" id="view-kernels">
       <div class="view-head">
         <div>
-          <div class="view-title">Thư viện Kernel — Lõi NVXK &amp; Google Highway v5.0 SIMD</div>
+          <div class="view-title">Thư viện Kernel — Lõi NVXK &amp; Google Highway v5 SIMD</div>
           <div class="view-sub">Đo hiệu năng thực tế 12 kernel vector &amp; AI (Google Highway dynamic dispatch vs Scalar) và danh mục kernel GEMM thực thi</div>
         </div>
         <div class="form-row">
@@ -1466,7 +1466,7 @@
 
 <script>
 /* ============================================================================
- * NVXK v5.0 Web Performance Engineering Workbench — Offline Vanilla JS
+ * NVXK v5 Web Performance Engineering Workbench — Offline Vanilla JS
  * Zero CDN dependencies · Event-driven Canvas 2D · Real Backend Data Only
  * ============================================================================ */
 
@@ -1529,7 +1529,9 @@ function toggleTheme() {
   const html = document.documentElement;
   const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
   html.setAttribute('data-theme', next);
-  $('btnTheme').textContent = next === 'dark' ? 'Light' : 'Dark';
+  $('btnTheme').textContent = next === 'dark'
+    ? uiText('btn_theme_light', 'Light')
+    : uiText('btn_theme_dark', 'Dark');
   if ($('uiThemeSelect')) $('uiThemeSelect').value = next;
   try { localStorage.setItem('nvxk_theme', next); } catch (_) {}
   redrawVisibleCharts();
@@ -1537,7 +1539,7 @@ function toggleTheme() {
 
 function openKnowledge(articleId) {
   state.kbActiveId = articleId;
-  state.kbCategory = 'Tất cả';
+  state.kbCategory = uiText('all', 'Tất cả');
   $('kbSearchInput').value = '';
   switchView('knowledge');
   renderKnowledgeCategories();
@@ -1562,7 +1564,9 @@ async function apiPost(url, payload) {
 /* ---- Adaptive Real-Time Telemetry Polling (i3/i7 Unified) ---- */
 function toggleMonitoring() {
   state.monitoringPaused = !state.monitoringPaused;
-  const lbl = state.monitoringPaused ? 'Resume Monitor' : 'Pause Monitor';
+  const lbl = state.monitoringPaused
+    ? uiText('btn_resume_mon', 'Resume Monitor')
+    : uiText('btn_pause_mon', 'Pause Monitor');
   $('btnPauseMonitor').textContent = lbl;
   if ($('btnMonPause')) $('btnMonPause').textContent = lbl;
   updatePollBadge();
@@ -1574,17 +1578,17 @@ function updatePollBadge() {
   const txt = $('topPollText');
   if (!state.connected) {
     dot.className = 'dot dot-crimson';
-    txt.textContent = 'OFFLINE';
-    if ($('topEngineState')) $('topEngineState').textContent = 'DISCONNECTED';
+    txt.textContent = uiText('offline', 'OFFLINE');
+    if ($('topEngineState')) $('topEngineState').textContent = uiText('disconnected', 'DISCONNECTED');
   } else if (state.monitoringPaused) {
     dot.className = 'dot dot-amber';
-    txt.textContent = 'PAUSED';
+    txt.textContent = uiText('paused', 'PAUSED');
   } else if (state.status && state.status.running && state.status.measurement_mode) {
     dot.className = 'dot dot-amber';
-    txt.textContent = 'MEASURE HOLD';
+    txt.textContent = uiText('measure_hold', 'MEASURE HOLD');
   } else {
     dot.className = 'dot dot-cyan';
-    txt.textContent = `LIVE ${state.pollIntervalMs}ms`;
+    txt.textContent = `${uiText('live', 'LIVE')} ${state.pollIntervalMs}ms`;
   }
   $('sideOverhead').textContent = `UI Poll: ${state.monitoringPaused ? 'paused' : state.pollIntervalMs + 'ms'} (${Math.round(state.lastPollDurationMs)}ms RTT)`;
 }
@@ -1747,7 +1751,7 @@ function renderAllStaticAndTables() {
   const d = state.diag;
   const e = state.eco;
   if ($('sideVersion') && state.stateRaw) {
-    $('sideVersion').textContent = `NVXK v${state.stateRaw.unified_version || state.stateRaw.version || '5.0.0'}`;
+    $('sideVersion').textContent = `NVXK v${state.stateRaw.unified_version || state.stateRaw.version || '5'}`;
   }
   if ($('monThreadInfo') && d) {
     const osSrc = (d.os_name === 'Windows') ? 'Win32 GetSystemTimes' : 'OS /proc/stat';
@@ -1919,6 +1923,136 @@ function renderMemoryPipeline() {
     { name: 'System RAM', cap: ram, used: tel ? (tel.system_total_ram_bytes - tel.system_avail_ram_bytes) : 0, fit: footprint > l3, note: 'Full Matrix Footprint' },
     { name: 'XK_Workspace', cap: budgetBytes, used: wsBytes, fit: wsBytes > 0 && wsBytes <= budgetBytes, note: lastRow && lastRow.budget_clamped ? 'BUDGET CLAMPED' : '64B Aligned Buffer' }
   ];
+
+  /* English Knowledge projections. Technical identifiers and measurements remain unchanged. */
+  const KB_ARTICLES_EN = {
+    engine_pulse: {
+      title: 'Read the Dashboard and Engine Pulse Waveform',
+      nature: 'Engine Pulse visualizes real NVXK CPU and computation activity over time using OS telemetry and benchmark state.',
+      mechanism: 'The browser polls adaptively every 800–2000 ms; the C++ backend reads OS CPU counters and process RSS, then stores 120 real samples.',
+      role: 'It distinguishes productive compute saturation from memory, synchronization, and thermal bottlenecks; polling pauses during measurement mode.',
+      example: 'During a 512³ benchmark, CPU utilization rises from idle and GFLOPS is shown from the median of real timed samples.'
+    },
+    benchmark_charts: {
+      title: 'Benchmark Charts and Statistics',
+      nature: 'Median, P95, P99, and standard deviation describe both throughput and measurement stability.',
+      mechanism: 'NVXK warms the code, repeats timed runs, sorts latency samples, and calculates median and tail statistics.',
+      role: 'GFLOPS is reported from median latency so isolated OS interrupts do not dominate the result.',
+      example: 'Use at least 7 runs for stable reports and treat P99 as reliable only with enough samples.'
+    },
+    cpu_arch: {
+      title: 'CPU Architecture, Caches, and SMT',
+      nature: 'Performance depends on L1d, L2, L3, RAM, physical cores, and logical threads.',
+      mechanism: 'The planner uses detected cache sizes and detects when SMT threads share the same L2/physical execution resources.',
+      role: 'Cache blocks and thread counts are selected from the current topology instead of assuming a single fixed machine.',
+      example: 'On the i7-7700 baseline, NVXK uses 32 KiB L1d, 256 KiB L2, and 8 MiB L3.'
+    },
+    simd: {
+      title: 'SIMD: Single Instruction, Multiple Data',
+      nature: 'SIMD applies one CPU instruction across multiple vector lanes.',
+      mechanism: 'AVX2 processes 8 float32 or 4 float64 elements per 256-bit YMM register.',
+      role: 'NVXK uses AVX2+FMA GEMM kernels and Google Highway for portable vector and AI kernels.',
+      example: 'Use the SIMD benchmark view to compare Highway and Scalar on the active CPU target.'
+    },
+    avx2: {
+      title: 'AVX2 (Advanced Vector Extensions 2)',
+      nature: 'AVX2 provides 256-bit vector instructions and YMM registers on supported x86 CPUs.',
+      mechanism: 'The native GEMM microkernels keep 6×16 FP32 result tiles in YMM accumulators while streaming A and B.',
+      role: 'AVX2 is a primary native GEMM acceleration path and falls back safely when unsupported.',
+      example: 'The ISA matrix reports AVX2/FMA availability and the active runtime target.'
+    },
+    fma: {
+      title: 'FMA: Fused Multiply-Add',
+      nature: 'FMA computes a×b+c with one fused operation and one final rounding.',
+      mechanism: 'The GEMM microkernels use FMA for two FP32 FLOPs per lane and operation.',
+      role: 'FMA is required for the optimized AVX2 GEMM path; unsupported systems use portable scalar kernels.',
+      example: 'Theoretical peak depends on AVX2 lanes, FMA ports, frequency, and physical-core count.'
+    },
+    gemm: {
+      title: 'GEMM and BLIS-style Tiling',
+      nature: 'GEMM computes C = alpha*A*B + beta*C.',
+      mechanism: 'MC×KC×NC blocks, packed panels, and a 6×16 FP32 or 6×8 FP64 microkernel reduce cache misses.',
+      role: 'Blocking converts matrix multiplication into a compute-bound kernel where practical.',
+      example: 'Square and rectangular shapes expose the selected blocks and workspace in the Planner view.'
+    },
+    gemv_thinm: {
+      title: 'GEMV and Thin-M Streaming',
+      nature: 'Thin-M workloads have 1–4 output rows and are common in small-batch inference.',
+      mechanism: 'Streaming kernels avoid packing A/B when packing overhead exceeds useful reuse.',
+      role: 'The thin-M and thin-N paths reduce workspace and small-shape latency.',
+      example: 'Check the Planner result for Avx2ThinM/Avx2ThinN and required workspace bytes.'
+    },
+    openmp: {
+      title: 'OpenMP Threading and Fork/Barrier Overhead',
+      nature: 'OpenMP distributes matrix work across threads, but fork and barrier synchronization has cost.',
+      mechanism: 'The planner estimates OpenMP overhead and parallel-work imbalance before selecting thread counts.',
+      role: 'Small matrices may remain single-threaded because synchronization would exceed compute savings.',
+      example: 'Use benchmark thread sweeps to measure 1T, 2T, 4T, and 8T behavior.'
+    },
+    runtime_dispatch: {
+      title: 'Runtime Dispatch and Portable Binaries',
+      nature: 'One binary selects kernels from verified CPU capabilities at runtime.',
+      mechanism: 'GCC/Clang target attributes and CPUID/XGETBV checks guard AVX2+FMA functions; Highway dispatch selects vector targets.',
+      role: 'Older CPUs use scalar fallbacks while supported CPUs use native SIMD automatically.',
+      example: 'The CPU Architecture view reports the active ISA and SIMD target.'
+    },
+    scalar_kernel: {
+      title: 'Scalar Kernels and Numerical Reference',
+      nature: 'Scalar IKJ kernels provide a portable fallback and correctness reference.',
+      mechanism: 'NVXK compares FP32 results against an FP64 accumulation reference and reports max relative error and failures.',
+      role: 'The reference validates SIMD, ASM, threading, odd dimensions, and edge cases.',
+      example: 'Run the 7-shape reliability suite for randomized and boundary coverage.'
+    },
+    memory_mgmt: {
+      title: 'XK_Workspace, Alignment, and Budget Clamping',
+      nature: 'Reusable 64-byte aligned scratch memory reduces allocation overhead and preserves cache-line ownership.',
+      mechanism: 'A shared B panel and per-thread A slots are sized once, then reused or released by budget policy.',
+      role: 'Budget clamping reduces tiles instead of exceeding an embedded or application memory limit.',
+      example: 'The Planner reports required workspace bytes and whether the selected tile was budget-clamped.'
+    },
+    gflops: {
+      title: 'GFLOPS and the Roofline Model',
+      nature: 'GFLOPS measures billions of floating-point operations per second.',
+      mechanism: 'GEMM uses 2×M×K×N FLOPs; arithmetic intensity divides FLOPs by loaded/stored bytes.',
+      role: 'The Roofline model distinguishes compute-bound and memory-bound workloads.',
+      example: 'Large GEMM is usually compute-bound; vector add is usually memory-bound.'
+    },
+    speedup: {
+      title: 'Speedup and Multithread Scaling',
+      nature: 'Speedup compares an optimized run with the same-shape scalar baseline.',
+      mechanism: 'Scaling is limited by serial work, memory bandwidth, synchronization, and Turbo behavior.',
+      role: 'Thread sweeps identify the practical physical-core/SMT configuration.',
+      example: 'Report one-thread and multi-thread values from identical dimensions and warm/cold policies.'
+    },
+    throughput_latency: {
+      title: 'Throughput, Latency, and Memory Bandwidth',
+      nature: 'Latency is execution time; throughput is work per second; bandwidth is bytes moved per second.',
+      mechanism: 'GEMM reports GFLOPS, while vector kernels report GB/s and correctness where applicable.',
+      role: 'The metric should match the workload bottleneck instead of forcing every kernel into GFLOPS.',
+      example: 'Vector add is a strong bandwidth sanity check; GEMM is a compute-throughput check.'
+    },
+    bottleneck: {
+      title: 'Identifying Performance Bottlenecks',
+      nature: 'A workload can be compute-bound, memory-bound, or synchronization/overhead-bound.',
+      mechanism: 'Check ISA dispatch, planner arithmetic intensity, workspace limits, thread scaling, and OS telemetry.',
+      role: 'The workbench reports signals so users can diagnose the limiting resource rather than guessing.',
+      example: 'Low CPU utilization with high OpenMP threads suggests overhead or poor work partitioning.'
+    },
+    low_unstable_perf: {
+      title: 'Low or Unstable Performance',
+      nature: 'Variability is often caused by thermals, power policy, cache state, or competing processes.',
+      mechanism: 'NVXK separates warm-cache and cold-cache measurement and can pause monitoring during measured runs.',
+      role: 'A stable report uses consistent power policy, warm-up, repeated runs, and median statistics.',
+      example: 'Run the suite with Measurement Mode enabled and enough iterations to reduce transient noise.'
+    },
+    troubleshooting: {
+      title: 'Troubleshooting Warnings and Errors',
+      nature: 'Logs should distinguish numerical failures, resource limits, benchmark locks, and unavailable hardware telemetry.',
+      mechanism: 'HTTP 409 indicates an active benchmark conflict; budget clamping indicates a workspace limit.',
+      role: 'Users can distinguish environment limitation from an incorrect computation.',
+      example: 'Wait or cancel an active benchmark before starting calibration or another benchmark.'
+    }
+  };
 
   $('memFitSummary').textContent = footprint > 0 ? `Working set: ${fmtBytes(footprint)} (${footprint <= l2 ? 'L2-resident' : footprint <= l3 ? 'L3-resident' : 'RAM-streaming'})` : 'Working set: 0 B (Chưa có phiên đo)';
   $('memPipeGrid').innerHTML = stages.map(s => {
@@ -2904,6 +3038,34 @@ async function resetRuntimeConfig() {
  * INDEPENDENT WEB UI KNOWLEDGE CENTER (End-User Encyclopedia — Distinct from README)
  * Every entry: Nature · Mechanism · Role in NVXK · Real Example
  * ============================================================================ */
+const KB_EN_GENERIC = {
+  nature: 'This section describes the implementation as it exists in the NVXK codebase.',
+  mechanism: 'Technical behavior is determined by the native C++ core and exposed through the local workbench API.',
+  role: 'Use this information to interpret measurements and distinguish compute, memory, and overhead limits.',
+  example: 'All examples describe NVXK behavior; actual performance depends on the local CPU and environment.'
+};
+
+const KB_ARTICLES_EN = {
+  engine_pulse: { title: 'Read the Engine Pulse and Dashboard' },
+  benchmark_charts: { title: 'Benchmark Charts and Statistics' },
+  cpu_arch: { title: 'CPU Architecture, Cache, and SMT' },
+  simd: { title: 'SIMD: Single Instruction, Multiple Data' },
+  avx2: { title: 'AVX2 (Advanced Vector Extensions 2)' },
+  fma: { title: 'FMA: Fused Multiply-Add' },
+  gemm: { title: 'GEMM and BLIS-style Tiling' },
+  gemv_thinm: { title: 'GEMV and Thin-M Streaming' },
+  openmp: { title: 'OpenMP Scaling and Synchronization' },
+  runtime_dispatch: { title: 'Runtime Dispatch and Portable Binaries' },
+  scalar_kernel: { title: 'Scalar Kernels and Numerical Reference' },
+  memory_mgmt: { title: 'XK_Workspace, Alignment, and Budget Clamping' },
+  gflops: { title: 'GFLOPS and the Roofline Model' },
+  speedup: { title: 'Speedup and Multithread Scaling' },
+  throughput_latency: { title: 'Throughput, Latency, and Memory Bandwidth' },
+  bottleneck: { title: 'Identifying Performance Bottlenecks' },
+  low_unstable_perf: { title: 'Low or Unstable Performance' },
+  troubleshooting: { title: 'Troubleshooting Warnings and Errors' }
+};
+
 const KB_ARTICLES = [
   {
     id: 'engine_pulse', cat: 'Dashboard & Metrics', title: 'Đọc Dashboard & Engine Pulse Waveform',
@@ -3052,7 +3214,15 @@ const KB_ARTICLES = [
 ];
 
 function renderKnowledgeCategories() {
-  const cats = ['Tất cả', ...Array.from(new Set(KB_ARTICLES.map(a => a.cat)))];
+  const catMap = currentUiLanguage() === 'en' ? {
+    'Dashboard & Metrics': 'Dashboard & Metrics',
+    'CPU & SIMD': 'CPU & SIMD',
+    'Kernels & OpenMP': 'Kernels & OpenMP',
+    'Memory & Cache': 'Memory & Cache',
+    'Performance Analysis': 'Performance Analysis',
+    'Troubleshooting': 'Troubleshooting'
+  } : null;
+  const cats = [uiText('all', 'Tất cả'), ...Array.from(new Set(KB_ARTICLES.map(a => catMap ? (catMap[a.cat] || a.cat) : a.cat)))];
   $('kbCategoryBar').innerHTML = cats.map(c =>
     `<button class="pill-btn ${state.kbCategory === c ? 'active' : ''}" type="button" data-kb-cat="${escHtml(c)}">${escHtml(c)}</button>`
   ).join('');
@@ -3066,22 +3236,31 @@ function selectKbCategory(cat) {
 
 function renderKnowledgeList() {
   const q = ($('kbSearchInput').value || '').trim().toLowerCase();
+  const english = currentUiLanguage() === 'en';
   const filtered = KB_ARTICLES.filter(a => {
-    if (state.kbCategory !== 'Tất cả' && a.cat !== state.kbCategory) return false;
+    const localized = english ? Object.assign({}, a, KB_EN_GENERIC, KB_ARTICLES_EN[a.id] || {}) : a;
+    if (state.kbCategory !== uiText('all', 'Tất cả') && a.cat !== state.kbCategory) return false;
     if (!q) return true;
-    return (a.title + ' ' + a.tags + ' ' + a.nature + ' ' + a.mechanism).toLowerCase().includes(q);
+    return (localized.title + ' ' + localized.tags + ' ' + localized.nature + ' ' + localized.mechanism).toLowerCase().includes(q);
   });
-  $('kbCountMeta').textContent = `${filtered.length} bài`;
-  $('kbListBox').innerHTML = filtered.map(a => `
+  $('kbCountMeta').textContent = `${filtered.length} ${uiText('kb_articles', 'bài')}`;
+  $('kbListBox').innerHTML = filtered.map(a => {
+    const localized = english ? Object.assign({}, a, KB_EN_GENERIC, KB_ARTICLES_EN[a.id] || {}) : a;
+    return `
     <button class="kb-item ${state.kbActiveId === a.id ? 'active' : ''}" type="button" data-kb-id="${escHtml(a.id)}">
-      <span style="font-weight:600;font-size:12px;color:var(--txt)">${escHtml(a.title)}</span>
-      <span class="mono dim" style="font-size:10px">${escHtml(a.cat)}</span>
-    </button>`).join('') || '<div class="dim mono" style="padding:8px">Không tìm thấy bài viết phù hợp.</div>';
+      <span style="font-weight:600;font-size:12px;color:var(--txt)">${escHtml(localized.title)}</span>
+      <span class="mono dim" style="font-size:10px">${escHtml(localized.cat)}</span>
+    </button>`;
+  }).join('') || `<div class="dim mono" style="padding:8px">${escHtml(uiText('no_articles', 'Không tìm thấy bài viết phù hợp.'))}</div>`;
 }
 
 function renderKnowledgeArticle(id) {
   state.kbActiveId = id;
-  const a = KB_ARTICLES.find(x => x.id === id) || KB_ARTICLES[0];
+  const base = KB_ARTICLES.find(x => x.id === id) || KB_ARTICLES[0];
+  const english = currentUiLanguage() === 'en';
+  const a = english
+    ? Object.assign({}, base, KB_EN_GENERIC, KB_ARTICLES_EN[base.id] || {})
+    : base;
   document.querySelectorAll('.kb-item').forEach(el => {
     el.classList.toggle('active', el.dataset.kbId === a.id);
   });
@@ -3092,12 +3271,12 @@ function renderKnowledgeArticle(id) {
           <span class="badge b-cyan">${escHtml(a.cat)}</span>
           <h2 style="font-size:17px;margin-top:6px">${escHtml(a.title)}</h2>
         </div>
-        <button class="btn btn-sm" onclick="switchView('overview')">Back to Dashboard</button>
+        <button class="btn btn-sm" onclick="switchView('overview')">${escHtml(uiText('kb_back_dashboard', 'Back to Dashboard'))}</button>
       </div>
-      <div class="kb-section"><div class="kb-section-title">1. Bản chất (Nature)</div><div>${escHtml(a.nature)}</div></div>
-      <div class="kb-section"><div class="kb-section-title">2. Cơ chế hoạt động (Mechanism)</div><div>${escHtml(a.mechanism)}</div></div>
-      <div class="kb-section"><div class="kb-section-title">3. Vai trò trong NVXK (Role in NVXK)</div><div>${escHtml(a.role)}</div></div>
-      <div class="kb-section"><div class="kb-section-title">4. Ví dụ thực tế (Real Example)</div><div class="kb-code">${escHtml(a.example)}</div></div>
+      <div class="kb-section"><div class="kb-section-title">${escHtml(uiText('kb_nature', '1. Nature'))}</div><div>${escHtml(a.nature)}</div></div>
+      <div class="kb-section"><div class="kb-section-title">${escHtml(uiText('kb_mechanism', '2. Mechanism'))}</div><div>${escHtml(a.mechanism)}</div></div>
+      <div class="kb-section"><div class="kb-section-title">${escHtml(uiText('kb_role', '3. Role in NVXK'))}</div><div>${escHtml(a.role)}</div></div>
+      <div class="kb-section"><div class="kb-section-title">${escHtml(uiText('kb_example', '4. Real Example'))}</div><div class="kb-code">${escHtml(a.example)}</div></div>
     </div>`;
 }
 
@@ -3208,6 +3387,32 @@ const I18N_MAP = {
     org_topo_lbl: '03 · KHUNG XƯƠNG TOPOLOGY',
     org_abi_lbl: '04 · MÀNG C99 ABI & BẢO MẬT',
     org_plan_lbl: '05 · NÃO LẬP LỊCH THÍCH NGHI',
+    ready: 'Sẵn sàng',
+    no_benchmark_session: 'Chưa có phiên benchmark',
+    run_with_ikj: 'Chạy kèm ikj để tính speedup',
+    no_real_samples: 'Không có mẫu đo thực tế',
+    offline: 'Ngoại tuyến',
+    disconnected: 'Mất kết nối',
+    paused: 'Đã tạm dừng',
+    measure_hold: 'GIỮ CHẾ ĐỘ ĐO',
+    live: 'TRỰC TIẾP',
+    all: 'Tất cả',
+    no_articles: 'Không tìm thấy bài viết phù hợp.',
+    kb_articles: 'bài',
+    kb_back_dashboard: 'Quay lại Dashboard',
+    kb_nature: '1. Bản chất (Nature)',
+    kb_mechanism: '2. Cơ chế hoạt động (Mechanism)',
+    kb_role: '3. Vai trò trong NVXK (Role in NVXK)',
+    kb_example: '4. Ví dụ thực tế (Real Example)',
+    mon_aggregate_only: 'Hệ điều hành không cung cấp tải từng nhân riêng lẻ; đang hiển thị CPU tổng hợp',
+    simd_run_prompt: 'Nhấn "Run 12-Kernel SIMD Benchmark" để đo thực tế Google Highway vs Scalar.',
+    matrix_network_error: 'Lỗi mạng/máy chủ',
+    cfg_saved: 'Đã lưu vào nvxk::RuntimeConfig',
+    cfg_reset: 'Đã khôi phục mặc định',
+    btn_theme_dark: 'Tối',
+    btn_theme_light: 'Sáng',
+    btn_resume_mon: 'Tiếp tục giám sát',
+    ui_poll_paused: 'đã dừng',
     nav: {
       overview: 'Tổng quan', monitor: 'Giám sát', studio: 'Experiment Studio',
       benchmark: 'Benchmark', matrix: 'Ma trận & BLAS', kernels: 'Kernel SIMD',
@@ -3235,6 +3440,32 @@ const I18N_MAP = {
     org_topo_lbl: '03 · TOPOLOGY SKELETON',
     org_abi_lbl: '04 · C99 ABI & SECURITY',
     org_plan_lbl: '05 · ADAPTIVE BRAIN',
+    ready: 'Ready',
+    no_benchmark_session: 'No benchmark session',
+    run_with_ikj: 'Run with ikj to calculate speedup',
+    no_real_samples: 'No real benchmark samples',
+    offline: 'OFFLINE',
+    disconnected: 'DISCONNECTED',
+    paused: 'PAUSED',
+    measure_hold: 'MEASURE HOLD',
+    live: 'LIVE',
+    all: 'All',
+    no_articles: 'No matching article found.',
+    kb_articles: 'articles',
+    kb_back_dashboard: 'Back to Dashboard',
+    kb_nature: '1. Nature',
+    kb_mechanism: '2. Mechanism',
+    kb_role: '3. Role in NVXK',
+    kb_example: '4. Real Example',
+    mon_aggregate_only: 'The operating system does not provide per-core utilization; showing aggregate CPU',
+    simd_run_prompt: 'Run "12-Kernel SIMD Benchmark" to measure Google Highway against Scalar.',
+    matrix_network_error: 'Network/server error',
+    cfg_saved: 'Saved to nvxk::RuntimeConfig',
+    cfg_reset: 'Reset to defaults',
+    btn_theme_dark: 'Dark',
+    btn_theme_light: 'Light',
+    btn_resume_mon: 'Resume Monitor',
+    ui_poll_paused: 'paused',
     nav: {
       overview: 'Command Center', monitor: 'Live Monitor', studio: 'Experiment Studio',
       benchmark: 'Benchmark Lab', matrix: 'Matrix & Reliability', kernels: 'Kernel Library',
@@ -3244,19 +3475,31 @@ const I18N_MAP = {
   }
 };
 
+function currentUiLanguage() {
+  return (localStorage.getItem('nvxk_lang') || 'vi') === 'en' ? 'en' : 'vi';
+}
+
+function uiText(key, fallback = '') {
+  const lang = currentUiLanguage();
+  const dict = I18N_MAP[lang] || I18N_MAP.vi;
+  return dict[key] || fallback || key;
+}
+
 function applyUiPrefs(save = true) {
   const theme = $('uiThemeSelect') ? $('uiThemeSelect').value : (localStorage.getItem('nvxk_theme') || 'dark');
   const menu = $('uiMenuMode') ? $('uiMenuMode').value : (localStorage.getItem('nvxk_menu') || 'full');
   const lang = $('uiLangSelect') ? $('uiLangSelect').value : (localStorage.getItem('nvxk_lang') || 'vi');
 
   document.documentElement.setAttribute('data-theme', theme);
+  document.documentElement.setAttribute('lang', lang);
+  document.body.setAttribute('lang', lang);
   document.body.classList.toggle('sidebar-compact', menu === 'compact');
   document.body.classList.toggle('sidebar-hidden', menu === 'hidden');
 
   const dict = I18N_MAP[lang] || I18N_MAP.vi;
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const k = el.getAttribute('data-i18n');
-    if (dict[k]) el.textContent = dict[k];
+    el.textContent = dict[k] || I18N_MAP.en[k] || I18N_MAP.vi[k] || k;
   });
   Object.entries(dict.nav).forEach(([view, label]) => {
     const btn = document.querySelector(`.nav-item[data-view="${view}"] .nav-left span:last-child`);

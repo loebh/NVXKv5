@@ -1,6 +1,7 @@
 #include "http_server.hpp"
 #include <csignal>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
 
@@ -10,11 +11,47 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#elif defined(__linux__)
+#include <unistd.h>
 #endif
 
 namespace {
 
 nvxk_wb::WorkbenchHttpServer* g_server = nullptr;
+
+std::filesystem::path executable_directory() {
+#if defined(_WIN32)
+    char path[32768] = {};
+    DWORD length = GetModuleFileNameA(nullptr, path, static_cast<DWORD>(sizeof(path)));
+    if (length > 0 && length < sizeof(path)) {
+        return std::filesystem::path(path).parent_path();
+    }
+#elif defined(__linux__)
+    char path[32768] = {};
+    ssize_t length = readlink("/proc/self/exe", path, sizeof(path) - 1);
+    if (length > 0) {
+        path[length] = '\0';
+        return std::filesystem::path(path).parent_path();
+    }
+#endif
+    return std::filesystem::current_path();
+}
+
+std::string resolve_default_directory(const std::string& default_relative,
+                                      const std::string& configured) {
+    if (configured != default_relative) return configured;
+    const std::filesystem::path cwd_candidate =
+        std::filesystem::current_path() / default_relative;
+    if (std::filesystem::exists(cwd_candidate)) {
+        return cwd_candidate.string();
+    }
+    const std::filesystem::path exe_candidate =
+        executable_directory() / default_relative;
+    if (std::filesystem::exists(exe_candidate)) {
+        return exe_candidate.string();
+    }
+    return configured;
+}
 
 // Strictly async-signal-safe: only sets a lock-free atomic flag.
 void signal_handler(int) {
@@ -62,11 +99,14 @@ int main(int argc, char** argv) {
         } else if (arg == "--no-browser") {
             no_browser = true;
         } else if (arg == "--help") {
-            std::cout << "NVXK Web Performance Engineering Workbench (v5.0.0 — Web-Only)\n"
+            std::cout << "NVXK Web Performance Engineering Workbench (v5 — Web-Only)\n"
                       << "Usage: nvxk_workbench [--port N] [--ui-dir DIR] [--results-dir DIR] [--no-browser]\n";
             return 0;
         }
     }
+
+    ui_dir = resolve_default_directory("ui/web", ui_dir);
+    results_dir = resolve_default_directory("results", results_dir);
 
 #if !defined(_WIN32)
     // Prevent process termination if a browser client closes socket mid-transfer
@@ -80,7 +120,7 @@ int main(int argc, char** argv) {
     std::signal(SIGTERM, signal_handler);
 
     std::cout << "=================================================================\n";
-    std::cout << " NVXK Web Performance Engineering Workbench (v5.0.0 — Web-Only)\n";
+    std::cout << " NVXK Web Performance Engineering Workbench (v5 — Web-Only)\n";
     std::cout << " Listening on http://127.0.0.1:" << port << "/\n";
     std::cout << " Press Ctrl+C to stop.\n";
     std::cout << "=================================================================\n";

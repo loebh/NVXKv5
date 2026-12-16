@@ -1,4 +1,4 @@
-# NVXK v3.0 Benchmark Guide & Measured Results
+# NVXK V5.0.0 Benchmark Guide & Measured Results
 
 ## Methodology
 - Warm-up run executed before timed samples; statistical reporting includes median, mean, stddev, GFLOPS, workspace KiB, and `MaxRelErr` against `f64` reference.

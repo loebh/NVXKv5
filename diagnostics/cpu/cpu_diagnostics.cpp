@@ -2,6 +2,7 @@
 #include <nvxk/simd.hpp>
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <fstream>
 #include <mutex>
 #include <set>
@@ -227,7 +228,13 @@ SystemTelemetrySnapshot sample_system_telemetry() {
     using NtQuerySysInfoFn = LONG(WINAPI*)(ULONG, PVOID, ULONG, PULONG);
     static NtQuerySysInfoFn nt_query_sys_info = []() -> NtQuerySysInfoFn {
         HMODULE h = GetModuleHandleA("ntdll.dll");
-        return h ? reinterpret_cast<NtQuerySysInfoFn>(GetProcAddress(h, "NtQuerySystemInformation")) : nullptr;
+        if (!h) return nullptr;
+        FARPROC proc = GetProcAddress(h, "NtQuerySystemInformation");
+        if (!proc) return nullptr;
+        NtQuerySysInfoFn fn = nullptr;
+        static_assert(sizeof(fn) == sizeof(proc), "Function-pointer size must match FARPROC");
+        std::memcpy(&fn, &proc, sizeof(fn));
+        return fn;
     }();
     static std::vector<WinSysProcPerfInfo> prev_win_cores;
     if (nt_query_sys_info != nullptr) {

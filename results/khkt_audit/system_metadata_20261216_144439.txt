@@ -1,0 +1,4 @@
+﻿Timestamp: 2026-12-16T14:44:43.3928005+07:00
+PowerPlan: Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)
+CPU: Intel(R) Core(TM) i7-7700 CPU @ 3.60GHz
+Compiler: g++.exe (Rev7, Built by MSYS2 project) 16.2.0

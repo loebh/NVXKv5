@@ -5,7 +5,7 @@
 2. **Correctness & Memory Safety Gate:** Chạy đủ 3 bộ test Release và 2 bộ test Sanitizer (`nvxk-unified-test-san`, `workbench-test-san` với `-fsanitize=address,undefined`).
 3. **Live Integration & Lifecycle Gate:** Khởi chạy `nvxk_workbench --no-browser`, kiểm thử REST API (`/api/state`, `/api/matrix_lab/blas`, `/api/simd/benchmark`, `/api/config`, `/api/plan`) và gửi `SIGTERM` xác nhận thoát `rc=0` trong `< 1.0s`.
 
-## 2. Kết quả Kiểm thử Thực tế Phiên bản v5.1.0
+## 2. Kết quả Kiểm thử Thực tế Phiên bản V5.0.0
 
 | Bộ kiểm thử | Chế độ | Kết quả | Hạng mục hồi quy mới đã bao phủ |
 | :--- | :---: | :---: | :--- |

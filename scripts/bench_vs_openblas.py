@@ -23,7 +23,7 @@ import numpy as np
 def resolve_nvxk_lib():
     sys_name = platform.system()
     candidates = (
-        ["nvxk.dll", "build/nvxk.dll", "build/Release/nvxk.dll"]
+        ["nvxk.dll", "build/nvxk.dll", "build/libnvxk.dll", "build/Release/nvxk.dll", "build/Release/libnvxk.dll"]
         if sys_name == "Windows"
         else (["libnvxk.dylib", "build/libnvxk.dylib"] if sys_name == "Darwin" else ["libnvxk.so", "build/libnvxk.so"])
     )
@@ -33,6 +33,9 @@ def resolve_nvxk_lib():
     return os.path.abspath(candidates[0])
 
 LIB_PATH = os.path.abspath(resolve_nvxk_lib())
+for _dll_dir in (os.path.dirname(LIB_PATH), r"C:\msys64\ucrt64\bin"):
+    if os.path.isdir(_dll_dir) and hasattr(os, "add_dll_directory"):
+        os.add_dll_directory(_dll_dir)
 lib = ctypes.CDLL(LIB_PATH)
 
 lib.nvxk_calibrate.argtypes = [ctypes.c_double]

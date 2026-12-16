@@ -1,4 +1,4 @@
-# NVXK v3.0 Troubleshooting Guide
+# NVXK V5.0.0 Troubleshooting Guide
 
 ## 1. Windows MinGW: `cannot find -lpthread` when linking `-fopenmp`
 - **Cause** (recovered from legacy `build_omp` logs): Legacy MinGW.org GCC 6.3.0 ships `libgomp` without `libpthread`.

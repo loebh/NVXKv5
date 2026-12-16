@@ -1,4 +1,4 @@
-# NVXK — UI/UX & Backend Integration Architecture (v5.1.0)
+# NVXK V5.0.0 — UI/UX & Backend Integration Architecture
 
 ## 1. Triết lý Thiết kế & Bảo toàn Bản sắc
 - **Phong cách:** Modern Dark Cyberpunk Medical / Vital-Signs Engineering Telemetry (`#04060A` / `#090E18`, Cyan `#00F0FF`, Dark Purple `#B829FF`, hỗ trợ chuyển đổi Light theme).

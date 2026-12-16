@@ -101,7 +101,7 @@ WorkbenchEngine::WorkbenchEngine() {
 #if defined(_OPENMP)
     omp_set_dynamic(0);
 #endif
-    add_log("INFO", "NVXK Web Performance Workbench engine initialized (v5.0.0 Web-Only).");
+    add_log("INFO", "NVXK Web Performance Workbench engine initialized (v5 Web-Only).");
 }
 
 WorkbenchEngine::~WorkbenchEngine() {

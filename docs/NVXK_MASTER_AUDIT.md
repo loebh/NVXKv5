@@ -1,4 +1,4 @@
-# NVXK — Master Audit & Remediation Report (v5.0.0)
+# NVXK V5.0.0 — Master Audit & Remediation Report
 
 **Cơ sở kiểm toán:** Đối chiếu trực tiếp mã nguồn Repomix (338 tệp) và 3 báo cáo kiểm toán gốc lưu tại `docs/audit/archive/NVXK_AUDIT_PASS_{1,2,3}.md`.  
 **Môi trường kiểm chứng:** Linux x86_64, `g++ 12.2.0` (`-std=c++17 -O3 -fopenmp -Wall -Wextra`), Intel(R) Xeon(R) Platinum 8481C (2 vCPUs, AVX2+FMA+AVX-512F/`AVX3_SPR`), AddressSanitizer + UndefinedBehaviorSanitizer.
@@ -32,7 +32,7 @@
 | **MED-12** | Medium | `src/backends/highway/nvxk_highway_kernels-inl.h` | `LayerNormF32` chuyển sang 2-pass dịch tâm tích lũy `double` và chống chia 0 khi `var + eps <= 0`. | **VERIFIED** (`nvxk-unified-test` + ASan) |
 | **LOW-01** | Low | `ui/web/index.html`, `nvxk_adapter.cpp` | Đồng bộ nhãn `btnMonPause`, OS telemetry source động, `sideVersion` động, bỏ footprint giả 768 KiB, thêm chọn precision/backend ở BLAS & Reliability, tôn trọng `backend` ở `vector_add`. | **VERIFIED** (Static + Live API) |
 | **LOW-02** | Low | `benchmark/insights/insights_engine.cpp` | Đồng bộ tên tab thật (`Matrix & Reliability`, `Memory Intelligence`, `Benchmark Lab`), hỗ trợ `Avx2ThinN`, khớp `scalar_row` theo `(M,K,N,precision)`. | **VERIFIED** (Static + `workbench-test`) |
-| **LOW-03** | Low | `CMakeLists.txt`, `makefile`, `.gitignore` | Xóa `InstallationLog.txt`, đồng bộ `makefile` lên `v5.0.0`, nối `NVXK_PORTABLE_BINARY` và `NVXK_USE_OPENBLAS` cho `nvxk_shared` trong `CMakeLists.txt`. | **VERIFIED** (Build & repo tree) |
+| **LOW-03** | Low | `CMakeLists.txt`, `makefile`, `.gitignore` | Xóa `InstallationLog.txt`, đồng bộ `makefile` lên `v5`, nối `NVXK_PORTABLE_BINARY` và `NVXK_USE_OPENBLAS` cho `nvxk_shared` trong `CMakeLists.txt`. | **VERIFIED** (Build & repo tree) |
 
 ## 2. Giới hạn Chưa thể Kiểm chứng Trực tiếp trong Môi trường VM
 - **Trình duyệt trực quan (Live DOM Render):** Môi trường VM không có hiển thị đồ họa/Chromium sandbox; toàn bộ HTML/CSS/JS được kiểm toán tĩnh kết hợp gọi kiểm thử sống 100% REST API.
@@ -40,16 +40,16 @@
 - **Thư viện tùy chọn `libblis` & `libhwloc`:** Không cài đặt sẵn trong VM offline; nhánh `NVXK_ENABLE_BLIS` và `NVXK_ENABLE_HWLOC` được kiểm toán tĩnh.
 - **Phần cứng đích Intel Core i7-7700 / Core i3:** Số liệu đo trong báo cáo này là số liệu thực đo trên Intel Xeon Platinum 8481C (2 vCPUs); cần chạy lại `./nvxk` và `scripts/bench_vs_openblas.py` trên máy vật lý i7-7700 trước buổi bảo vệ.
 
-## Post-v5.1.0 Remediation Ledger (Waves 1–4)
+## V5.0.0 Remediation Ledger
 
-- **Wave 1 (`v5.1.1`) — Critical/High Stability & Audit Truthfulness:**
+- **Stability & Audit Truthfulness:**
   - Fixed `AxisN` OpenMP partitioning in `gemm_avx2_blis_blas_f32_impl` & `f64_impl` (`src/nvxk_kernels_avx2.cpp`).
   - Unified `BusyGuard(busy_)` across `start_benchmark`, `run_calibration`, `run_matrix_lab`, and `run_simd_benchmark` (`benchmark/runner/workbench_engine.cpp`).
   - Enforced workspace budget clamping on general BLAS Thin-M/Thin-N paths (`src/nvxk_api.cpp`).
   - Switched BLIS threading to per-call `rntm_t` (`bli_rntm_init_from_global` + `bli_*gemm_ex`) and added BLAS `alpha == 0` / non-finite diagonal guards to `syrk` & `trsm` (`src/backends/blis/nvxk_blis_backend.cpp`).
   - Implemented Windows native `SetThreadAffinityMask` fallback (`src/topology/nvxk_topology.cpp`) and `Thin-N` dispatcher fast-path (`src/core/nvxk_dispatcher.cpp`).
   - Fixed `import_csv_results()` validation truthfulness, CLI `ws_bytes` reporting (`benchmarks/main.cpp`), `Avx2ThinN` telemetry/insights, AVX-512F `execution_verified`, and restored `cvErrHeatmap`/`hmMeta` in `ui/web/index.html`.
-- **Wave 2 (`v5.1.2`) — Numerical Stability & Calibration Accuracy:**
+- **Numerical Stability & Calibration Accuracy:**
   - Upgraded `LayerNormF32` to 2-pass chunked double reduction with overflow fallback, guarded `SoftmaxF32` against all-`-Inf` inputs, and capped Auto `GemvF32/F64` at `physical_cores` (`src/backends/highway/nvxk_highway_kernels-inl.h`).
   - Separated pure barrier latency from fork/join overhead, switched SMT calibration to median-of-3, and persisted `has_avx512f` in `hw_profile.cfg` (`src/nvxk_hw.cpp`).
   - Synced `Avx2ThinM`/`Avx2ThinN` strip units in Planner (`src/nvxk_planner.cpp`), removed double-planning in `gemm_blas_impl`, and routed `XK_gemm_avx2(double)` through `XK_plan_gemm` (`src/nvxk_api.cpp`).

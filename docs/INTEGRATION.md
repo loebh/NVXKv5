@@ -1,6 +1,6 @@
 # Hướng dẫn Tích hợp vào Ứng dụng khác (Integration Guide)
 
-**NVXK v2** cung cấp hai mức tích hợp: liên kết C++ trực tiếp (`include/nvxk.h`) và liên kết qua giao diện C ABI ổn định (`include/nvxk_c.h` + `libnvxk.so` / `nvxk.dll`).
+**NVXK V5.0.0** cung cấp hai mức tích hợp: liên kết C++ trực tiếp (`include/nvxk.h`) và liên kết qua giao diện C ABI ổn định (`include/nvxk_c.h` + `libnvxk.so` / `nvxk.dll`).
 
 ## 1. Tích hợp vào Dự án C++ bằng CMake *(chưa chạy CMake trong sandbox)*
 

@@ -73,7 +73,7 @@ float max_val(const float* x, size_t n,
 double max_val(const double* x, size_t n,
                BackendKind backend = BackendKind::Auto);
 
-// Fully vectorized transcendental, activation & normalization kernels (v5.0.0)
+// Fully vectorized transcendental, activation & normalization kernels (v5)
 void vec_exp(const float* x, float* y, size_t n,
              BackendKind backend = BackendKind::Auto);
 void vec_sigmoid(const float* x, float* y, size_t n,

@@ -1,7 +1,7 @@
-# NVXK v3.0 API Reference
+# NVXK V5.0.0 API Reference
 
-## 1. C++11 Public API (`include/nvxk.h`)
-- **Version**: `NVXK_CPP_VERSION_MAJOR` (3), `NVXK_CPP_VERSION_MINOR` (0), `NVXK_CPP_VERSION_PATCH` (0), `const char* XK_version_string()`.
+## 1. C++17 Public API (`include/nvxk.h`)
+- **Version**: `NVXK_CPP_VERSION_MAJOR` (5), `NVXK_CPP_VERSION_MINOR` (0), `NVXK_CPP_VERSION_PATCH` (0), `const char* XK_version_string()` returns `"5.0.0"`.
 - **Enums**: `XK_Layout { RowMajor, ColMajor }`, `XK_Transpose { NoTrans, Trans }`, `XK_ExecMode { Auto, Manual }`, `XK_ParallelAxis { Auto, None, AxisM, AxisN }`, `XK_KernelKind { ScalarIkj, Avx2Blis6x16, Avx2ThinM, Avx2Blis6x16Asm }`.
 - **Generalized BLAS GEMM (v3.0+)**:
   ```cpp

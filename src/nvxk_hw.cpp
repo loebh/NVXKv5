@@ -251,7 +251,7 @@ XK_HardwareInfo XK_detect_hardware() {
         info.has_fma = false;
     }
 
-    // v5.0: Prefer hwloc-discovered physical cores & cache hierarchy when hwloc is active
+    // v5: Prefer hwloc-discovered physical cores & cache hierarchy when hwloc is active
     {
         int h_phys = info.physical_cores;
         int h_log = info.logical_threads;

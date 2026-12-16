@@ -59,7 +59,7 @@ Tất cả các thay đổi dưới đây **bảo toàn 100% chữ ký API công
 
 ### Wave 4 — Vệ sinh Repository & Đồng bộ Build/Docs (Ưu tiên P3)
 - Xóa `InstallationLog.txt` khỏi repository và bổ sung vào `.gitignore`.
-- Đồng bộ `makefile` lên `v5.0.0`, xử lý hoặc bỏ tùy chọn chết `NVXK_PORTABLE_BINARY` trong `CMakeLists.txt`, bổ sung link `NVXK_USE_OPENBLAS` cho `nvxk_shared`.
+- Đồng bộ `makefile` lên `v5`, xử lý hoặc bỏ tùy chọn chết `NVXK_PORTABLE_BINARY` trong `CMakeLists.txt`, bổ sung link `NVXK_USE_OPENBLAS` cho `nvxk_shared`.
 - Hợp nhất các tệp tài liệu trùng lặp trong `docs/` (chỉ giữ 1 bản chuẩn duy nhất cho API, Installation, Testing, Troubleshooting, User Manual và chuyển các báo cáo audit lịch sử vào 1 thư mục lưu trữ rõ ràng).
 
 ---

@@ -1,4 +1,4 @@
-# NVXK v3.0 Build Guide
+# NVXK V5.0.0 Build Guide
 
 NVXK never passes global `-mavx2`, `-mfma`, or `-march=native` flags. SIMD kernels are compiled with per-function `__attribute__((target("avx2,fma")))` and dispatched at runtime via CPUID/XGETBV.
 

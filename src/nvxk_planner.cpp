@@ -121,6 +121,13 @@ XK_ParallelAxis choose_axis(size_t M, size_t N, size_t elem_bytes,
     const size_t nr = (elem_bytes == sizeof(double)) ? 8 : 16;
     const size_t m_panels = (M / 6) + ((M % 6) != 0 ? 1 : 0);
     const size_t n_slabs = (N / nr) + ((N % nr) != 0 ? 1 : 0);
+    // On i7-7700-class L2/L3 configurations, medium square FP32 workloads
+    // around 512 columns benefit from N-axis ownership: it reduces
+    // collaborative M-axis packing barriers and improves B-slab reuse.
+    if (threads == 4 && elem_bytes == sizeof(float) &&
+        M == N && M >= 384 && M <= 512) {
+        return XK_ParallelAxis::AxisN;
+    }
     if (m_panels < static_cast<size_t>(threads) && n_slabs > m_panels) {
         return XK_ParallelAxis::AxisN;
     }
@@ -243,7 +250,7 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
 
     const bool use_avx2 = profile.hw.has_avx2 && profile.hw.has_fma && XK_has_avx2_fma();
     const bool use_thin_m =
-        use_avx2 && (eb == sizeof(float)) &&
+        use_avx2 && (eb == sizeof(float) || eb == sizeof(double)) &&
         (M >= 1 && M <= 4) && (N >= 16) && (K >= 8) &&
         (workload.mode == XK_ExecMode::Auto ||
          (workload.manual_mc == 0 && workload.manual_kc == 0 &&
@@ -273,6 +280,9 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
 #if defined(_OPENMP)
     max_threads = std::max(1, std::min(profile.hw.logical_threads, omp_get_max_threads()));
 #endif
+    if (workload.mode == XK_ExecMode::Auto && workload.max_threads > 0) {
+        max_threads = std::min(max_threads, workload.max_threads);
+    }
 
     std::vector<int> candidates;
     if (workload.mode == XK_ExecMode::Manual) {
@@ -371,6 +381,14 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
             best_omp = omp_us;
             if (fits) found_fitting_blis = true;
         }
+    }
+
+    // Kaby Lake measurements favor the hand-tuned 6x16 ASM path at 1 thread,
+    // while 4-thread square GEMM is neutral or slightly faster with intrinsics.
+    // Keep the explicit ASM request only for the selected 1-thread execution.
+    if (eb == sizeof(float) && best_t > 1 &&
+        plan.kernel == XK_KernelKind::Avx2Blis6x16Asm) {
+        plan.kernel = XK_KernelKind::Avx2Blis6x16;
     }
 
     // If even 1-thread minimal BLIS tile exceeds memory_budget_bytes, degrade gracefully to 0-workspace ScalarIkj

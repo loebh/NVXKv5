@@ -1,4 +1,17 @@
-# PERFORMANCE REPORT — NVXK UNIFIED COMPUTING ENGINE v5.0.0
+# PERFORMANCE REPORT — NVXK V5.0.0
+
+## V5.0.0 i7-7700 final square-GEMM update
+
+The following 4-thread controlled update supplements, rather than replaces, the historical Xeon/Sapphire-Rapids measurements below.
+
+| Shape | NVXK FP32 GFLOPS | OpenBLAS FP32 GFLOPS | NVXK/OpenBLAS | MaxRelErr |
+|---|---:|---:|---:|---:|
+| 256³ | 114.65 | 136.06 | 84.3% | 6.20e-06 |
+| 512³ | 196.91 | 164.74 | 119.5% | 1.77e-05 |
+| 1024³ | 178.32 | 177.86 | 100.3% | 3.20e-05 |
+| 512×256×512 | 163.32 | 163.33 | 100.0% | 7.39e-06 |
+
+The 512³ FP32 improvement is attributed to N-axis square planning and is FP32-only; a 15-run 512³ FP64 M/N test retained M-axis (92.974 vs 87.893 GFLOPS).
 
 > All figures below are **genuinely measured** on the build host (`results/v5_unified_bench.csv` and `results/v5_unified_bench.json`). No simulated, extrapolated, or fabricated metrics are included.
 

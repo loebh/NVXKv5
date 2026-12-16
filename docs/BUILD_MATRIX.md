@@ -1,4 +1,4 @@
-# BUILD MATRIX & CROSS-PLATFORM STATUS — NVXK v5.0.0
+# BUILD MATRIX & CROSS-PLATFORM STATUS — NVXK v5
 
 ## 1. Verified vs. Supported Build Matrix
 

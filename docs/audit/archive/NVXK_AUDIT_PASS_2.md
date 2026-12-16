@@ -130,7 +130,7 @@ Thống kê mã máy x86-64 thực tế sinh ra từ `src/nvxk_kernels_avx2.cpp`
 
 ---
 
-### Thuật toán 6: Google Highway v5.0 Vector & AI Kernels (12 Kernels)
+### Thuật toán 6: Google Highway v5 Vector & AI Kernels (12 Kernels)
 - **Tệp liên quan:** `src/backends/highway/nvxk_highway_kernels-inl.h:24-352`, `src/backends/highway/nvxk_highway_backend.cpp:50-440`
 - **1. Mathematical Foundation & Complexity:**
   - Toàn bộ 11 kernel vector (`vec_add`, `vec_sub`, `vec_mul`, `vec_axpy`, `vec_scale`, `dot`, `sum`, `max_val`, `relu`, `vec_exp`, `vec_sigmoid`, `gelu_approx`, `softmax`, `layernorm`) đều có độ phức tạp thời gian $\Theta(N)$ và bộ nhớ phụ $O(1)$; `gemv` có độ phức tạp $\Theta(MK)$ và bộ nhớ $O(1)$.

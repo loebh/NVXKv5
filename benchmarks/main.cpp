@@ -76,7 +76,10 @@ inline void compiler_memory_barrier() {
 
 struct TimingStats {
     double min_seconds = 0.0;
+    double q1_seconds = 0.0;
     double median_seconds = 0.0;
+    double q3_seconds = 0.0;
+    double iqr_seconds = 0.0;
     double mean_seconds = 0.0;
     double stddev_seconds = 0.0;
     double p95_seconds = 0.0;
@@ -141,7 +144,10 @@ TimingStats measure_time(Func&& f, PreHook&& pre_hook, int num_runs = 7, bool co
 
     sort(times.begin(), times.end());
     stats.min_seconds = times.front();
+    stats.q1_seconds = percentile_sorted(times, 0.25);
     stats.median_seconds = percentile_sorted(times, 0.50);
+    stats.q3_seconds = percentile_sorted(times, 0.75);
+    stats.iqr_seconds = stats.q3_seconds - stats.q1_seconds;
     stats.p95_seconds = percentile_sorted(times, 0.95);
     stats.p99_seconds = percentile_sorted(times, 0.99);
 
@@ -204,6 +210,8 @@ struct Options {
     string csv_path;
     string profile_path;
     size_t m = 0, k = 0, n = 0;
+    size_t manual_mc = 0, manual_kc = 0, manual_nc = 0;
+    XK_ParallelAxis manual_axis = XK_ParallelAxis::Auto;
     bool has_shape = false;
     bool calibrate = false;
     bool explain = false;
@@ -217,6 +225,10 @@ void print_help(const char* prog) {
          << "  --shape M,K,N         Run rectangular A(MxK) * B(KxN)\n"
          << "  --runs N              Timed samples per config (default: 7)\n"
          << "  --threads N,N,...     OpenMP thread counts (default: 1,2,4,8)\n"
+         << "  --manual-mc N         Override GEMM MC tile (0=planner default)\n"
+         << "  --manual-kc N         Override GEMM KC tile (0=planner default)\n"
+         << "  --manual-nc N         Override GEMM NC tile (0=planner default)\n"
+         << "  --manual-axis NAME    Parallel axis: auto, m, n, none\n"
          << "  --algorithm NAME      all, naive, ikj, blocked, avx2, avx2_asm, omp, auto, auto_asm\n"
          << "  --calibrate           Run bounded hardware calibration before benchmarking\n"
          << "  --profile FILE        Load hardware profile (or save after --calibrate)\n"
@@ -271,6 +283,16 @@ Options parse_options(int argc, char** argv) {
                 opt.m = d[0]; opt.k = d[1]; opt.n = d[2]; opt.has_shape = true;
             } else if (arg == "--runs") opt.runs = parse_pos<int>(val, "runs");
             else if (arg == "--threads") opt.thread_counts = parse_list<int>(val, "threads");
+            else if (arg == "--manual-mc") opt.manual_mc = parse_pos<size_t>(val, "manual-mc");
+            else if (arg == "--manual-kc") opt.manual_kc = parse_pos<size_t>(val, "manual-kc");
+            else if (arg == "--manual-nc") opt.manual_nc = parse_pos<size_t>(val, "manual-nc");
+            else if (arg == "--manual-axis") {
+                if (val == "m" || val == "M") opt.manual_axis = XK_ParallelAxis::AxisM;
+                else if (val == "n" || val == "N") opt.manual_axis = XK_ParallelAxis::AxisN;
+                else if (val == "none") opt.manual_axis = XK_ParallelAxis::None;
+                else if (val == "auto") opt.manual_axis = XK_ParallelAxis::Auto;
+                else throw invalid_argument("unknown --manual-axis: " + val);
+            }
             else if (arg == "--algorithm") {
                 if (val != "all" && val != "naive" && val != "ikj" &&
                     val != "blocked" && val != "avx2" && val != "avx2_asm" &&
@@ -347,7 +369,7 @@ int main(int argc, char** argv) {
         csv << "# PhysicalCores: " << profile.hw.physical_cores
             << " LogicalThreads: " << profile.hw.logical_threads << "\n";
         csv << "# CacheMode: " << (opt.cold_cache ? "cold" : "warm") << "\n";
-        csv << "M,K,N,algorithm,threads_req,threads_used,min_sec,median_sec,mean_sec,stddev_sec,p95_sec,p99_sec,gflops,workspace_kb,max_rel_err\n";
+        csv << "M,K,N,algorithm,threads_req,threads_used,min_sec,median_sec,mean_sec,stddev_sec,p95_sec,p99_sec,gflops,workspace_kb,max_rel_err,mc,kc,nc,q1_sec,q3_sec,iqr_sec\n";
     }
 
     vector<uint8_t> flush_buf;
@@ -401,12 +423,16 @@ int main(int argc, char** argv) {
 
         for (const string& alg : algs) {
             if (opt.algorithm != "all" && opt.algorithm != alg) continue;
-            const vector<int> t_list = (alg == "omp") ? opt.thread_counts : vector<int>(1, 1);
+            const vector<int> t_list =
+                (alg == "omp" || alg == "auto" || alg == "auto_asm")
+                    ? opt.thread_counts
+                    : vector<int>(1, 1);
 
             for (int req_t : t_list) {
                 fill(C.begin(), C.end(), numeric_limits<float>::quiet_NaN());
                 int used_t = 1;
                 size_t ws_bytes = 0;
+                size_t plan_mc = 0, plan_kc = 0, plan_nc = 0;
                 TimingStats st;
 
                 if (alg == "naive") {
@@ -421,6 +447,11 @@ int main(int argc, char** argv) {
                     XK_WorkloadDesc wd(M, K, N);
                     wd.mode = XK_ExecMode::Manual;
                     wd.manual_threads = 1;
+                    wd.manual_mc = opt.manual_mc;
+                    wd.manual_kc = opt.manual_kc;
+                    wd.manual_nc = opt.manual_nc;
+                    wd.manual_axis = opt.manual_axis;
+                    wd.prefer_asm_kernel = false;
                     wd.manual_mc = 64; wd.manual_kc = 64; wd.manual_nc = 64;
                     ws_bytes = XK_plan_gemm(wd, profile).required_workspace_bytes;
                     st = measure_time([&]() {
@@ -436,12 +467,16 @@ int main(int argc, char** argv) {
                         ws_bytes = (mc * kc + kc * nc) * sizeof(float);
                     }
                     st = measure_time([&]() {
-                        XK_gemm_avx2(A.data(), B.data(), C.data(), M, K, N);
+                        XK_gemm_ex(A.data(), B.data(), C.data(), wd, &ws, &profile, &used_t);
                     }, maybe_flush, opt.runs, opt.cold_cache);
                 } else if (alg == "avx2_asm") {
                     XK_WorkloadDesc wd(M, K, N);
                     wd.mode = XK_ExecMode::Manual;
                     wd.manual_threads = 1;
+                    wd.manual_mc = opt.manual_mc;
+                    wd.manual_kc = opt.manual_kc;
+                    wd.manual_nc = opt.manual_nc;
+                    wd.manual_axis = opt.manual_axis;
                     wd.prefer_asm_kernel = true;
                     ws_bytes = XK_plan_gemm(wd, profile).required_workspace_bytes;
                     if (ws_bytes == 0 && XK_has_avx2_fma()) {
@@ -449,26 +484,37 @@ int main(int argc, char** argv) {
                         ws_bytes = (mc * kc + kc * nc) * sizeof(float);
                     }
                     st = measure_time([&]() {
-                        XK_gemm_avx2_asm(A.data(), B.data(), C.data(), M, K, N);
+                        XK_gemm_ex(A.data(), B.data(), C.data(), wd, &ws, &profile, &used_t);
                     }, maybe_flush, opt.runs, opt.cold_cache);
                 } else if (alg == "omp") {
                     XK_WorkloadDesc wd(M, K, N);
                     wd.mode = XK_ExecMode::Manual;
                     wd.manual_threads = req_t;
+                    wd.manual_mc = opt.manual_mc;
+                    wd.manual_kc = opt.manual_kc;
+                    wd.manual_nc = opt.manual_nc;
+                    wd.manual_axis = opt.manual_axis;
+                    wd.prefer_asm_kernel = false;
                     ws_bytes = XK_plan_gemm(wd, profile).required_workspace_bytes;
                     if (ws_bytes == 0 && XK_has_avx2_fma()) {
                         const size_t mc = std::min<size_t>(M, 240), kc = std::min<size_t>(K, 256), nc = std::min<size_t>(N, 1024);
                         ws_bytes = (mc * kc * static_cast<size_t>(std::max(1, req_t)) + kc * nc) * sizeof(float);
                     }
                     st = measure_time([&]() {
-                        XK_gemm_omp(A.data(), B.data(), C.data(), M, K, N, req_t, &used_t);
+                        XK_gemm_ex(A.data(), B.data(), C.data(), wd, &ws, &profile, &used_t);
                     }, maybe_flush, opt.runs, opt.cold_cache);
                 } else if (alg == "auto" || alg == "auto_asm") {
                     XK_WorkloadDesc wd(M, K, N);
                     wd.mode = XK_ExecMode::Auto;
+                    wd.max_threads = req_t;
+                    wd.manual_mc = opt.manual_mc;
+                    wd.manual_kc = opt.manual_kc;
+                    wd.manual_nc = opt.manual_nc;
+                    wd.manual_axis = opt.manual_axis;
                     wd.prefer_asm_kernel = (alg == "auto_asm");
                     XK_ExecutionPlan p = XK_plan_gemm(wd, profile);
                     ws_bytes = p.required_workspace_bytes;
+                    plan_mc = p.mc; plan_kc = p.kc; plan_nc = p.nc;
                     st = measure_time([&]() {
                         XK_gemm_ex(A.data(), B.data(), C.data(), wd, &ws, &profile, &used_t);
                     }, maybe_flush, opt.runs, opt.cold_cache);
@@ -505,7 +551,11 @@ int main(int argc, char** argv) {
                         << setprecision(10) << st.p99_seconds << ","
                         << setprecision(6) << gflops << ","
                         << setprecision(2) << ws_kb << ","
-                        << scientific << setprecision(4) << max_rel << defaultfloat << "\n";
+                        << scientific << setprecision(4) << max_rel << defaultfloat << ","
+                        << plan_mc << "," << plan_kc << "," << plan_nc << ","
+                        << setprecision(10) << st.q1_seconds << ","
+                        << setprecision(10) << st.q3_seconds << ","
+                        << setprecision(10) << st.iqr_seconds << "\n";
                 }
             }
         }

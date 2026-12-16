@@ -171,7 +171,7 @@ public:
         uint32_t seed,
         std::string& out_error);
 
-    // Real Google Highway SIMD vs Scalar micro-benchmark suite (v5.0)
+    // Real Google Highway SIMD vs Scalar micro-benchmark suite (v5)
     std::vector<SimdKernelBenchRow> run_simd_benchmark(
         size_t n,
         int runs,

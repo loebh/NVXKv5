@@ -1,8 +1,8 @@
-# NVXK — Native Vector eXecution Kernels (v5.0.0 — Web-Only Platform)
+# NVXK V5.0.0 — Native Vector eXecution Kernels (Web-Only Platform)
 
 **NVXK** (*Native Vector eXecution Kernels*) is a C++17 CPU numerical computing engine and Web-based Performance Engineering Platform. **NVXK Core** provides portable runtime-dispatched GEMM microkernels, an adaptive cache/thread execution planner, 64-byte aligned workspace management (`XK_Workspace`), numerical validation against `f64` references, and a Web-only local observability & benchmarking workbench (`nvxk_workbench`).
 
-> **Architecture Note (v5.0.0 Web-Only):** The legacy native Desktop UI (`ui/imgui`, GLFW/ImPlot) has been completely removed. NVXK now standardizes exclusively on a zero-dependency, offline-first **Web UI** (`ui/web/index.html`) served over loopback (`127.0.0.1`) by the C++17 `nvxk_workbench` HTTP server. For end-user explanations of metrics, SIMD concepts, and bottleneck diagnostics, open the built-in **Knowledge Center** inside the Web UI.
+> **Architecture Note (v5 Web-Only):** The legacy native Desktop UI (`ui/imgui`, GLFW/ImPlot) has been completely removed. NVXK now standardizes exclusively on a zero-dependency, offline-first **Web UI** (`ui/web/index.html`) served over loopback (`127.0.0.1`) by the C++17 `nvxk_workbench` HTTP server. For end-user explanations of metrics, SIMD concepts, and bottleneck diagnostics, open the built-in **Knowledge Center** inside the Web UI.
 
 ---
 
@@ -43,7 +43,7 @@ NVXK Core is compiled **without** global `-mavx2`, `-mfma`, or `-march=native` f
 ```text
 NVXK/
 ├── include/
-│   ├── nvxk.h                        # Core v3 C++ public API (GEMM, Planner, Workspace, Hardware)
+│   ├── nvxk.h                        # Core V5.0.0 C++ public API (GEMM, Planner, Workspace, Hardware)
 │   ├── nvxk_c.h                      # Stable 24-symbol C99 ABI for FFI (GEMM, SYRK, TRSM, SIMD; -fvisibility=hidden)
 │   └── nvxk/                         # Unified v5 C++17 headers (config, dispatcher, simd, topology, blas_backend)
 ├── src/
@@ -197,7 +197,7 @@ int main() {
 ## 7. Testing & Verification
 
 ```bash
-# Run all 3 C++ test suites (Core v3, Unified v5, Workbench & REST API)
+# Run all 3 C++ test suites (Core, Unified V5.0.0, Workbench & REST API)
 make test
 
 # Run CLI numerical cross-verification
@@ -217,19 +217,62 @@ make test-san
 
 ### Verified Benchmarks (Intel Core i7-7700, 4 Physical Cores, 4 Threads)
 
-Measured head-to-head via `scripts/bench_vs_openblas.py --threads 4` against OpenBLAS (NumPy 2.5.5) on Windows 11 (MSYS2 UCRT64 GCC, Release build, warm-cache):
+#### 2026-12-14 Reproducibility & Thread-Sweep Baseline
+
+Measured on Intel(R) Core(TM) i7-7700 @ 3.60 GHz, 4 physical / 8 logical CPUs,
+L1d 32 KiB, L2 256 KiB, L3 8 MiB, MinGW-W64 GCC, warm-cache, 5 median samples.
+
+| Shape | Algorithm | Threads | Median | GFLOPS | Max relative error |
+|---|---|---:|---:|---:|---:|
+| 512×512×512 | auto | 1 | 0.0051165 s | 52.46 | 1.3587e-05 |
+| 512×512×512 | auto | 2 | 0.0038032 s | 70.58 | 1.3587e-05 |
+| 512×512×512 | auto | 4 | 0.0033688 s | 79.68 | 1.3587e-05 |
+
+#### Final 512×512×512 1T–8T SMT Sweep
+
+| Threads | Median | GFLOPS | Speedup vs 1T |
+|---:|---:|---:|---:|
+| 1 | 0.003628 s | 74.00 | 1.00× |
+| 2 | 0.002279 s | 117.78 | 1.59× |
+| 4 | 0.001646 s | 163.05 | 2.20× |
+| 8 | 0.001355 s | 198.09 | 2.68× |
+
+The 4T→8T SMT step measured 21.50% additional throughput in this run. Raw measurements:
+`results/square_omp_smt_final.csv`.
+
+Raw output is preserved in `results/postchange_512_thread_sweep.csv`. A pre-change cold-cache
+512³ adaptive observation remains in `results/baseline_512_warm_cold.csv`; it is not directly
+compared with these warm-cache measurements because cache policy differs.
+
+#### Core microkernel dispatch update
+
+For i7-7700 measurements, the existing 6×16 hand-tuned ASM microkernel is retained for 1-thread
+FP32 plans: sequential 512³ measured 93.67 GFLOPS for ASM versus 90.44 GFLOPS for intrinsics
+(+3.57%). At 4 threads, 512³ measured 177.782 GFLOPS for intrinsics and 176.900 GFLOPS for
+ASM (-0.50%), so threaded FP32 plans now use intrinsics. This is a dispatch preference, not a
+claim that portable performance is identical on every CPU.
+
+#### Elementwise vector routing
+
+For large FP32/FP64 `vec_add`, `vec_sub`, and `vec_mul` calls under `Auto`, NVXK uses native
+AVX2 loops on supported x86-64 CPUs. Explicit `Scalar` runtime configuration and explicit
+`Scalar`/`Highway` backend requests preserve their selected behavior. The native direct
+1M-element FP32 `vec_add` comparison measured 15.737 GB/s; complex Highway operations retain
+their measured dispatch because DOT and layernorm showed stronger Highway results.
+
+Measured head-to-head via `scripts/bench_vs_openblas.py --threads 4` against NumPy 2.5.5 / SciPy-OpenBLAS 0.3.34 on Windows 11 (MSYS2 UCRT64 GCC, Release build, warm-cache):
 
 | Dtype | Shape (`M×K×N`) | NVXK (GFLOPS) | OpenBLAS (GFLOPS) | NVXK / OpenBLAS | MaxRelErr |
 | :---: | :--- | :---: | :---: | :---: | :---: |
-| `f32` | `256×256×256` | `184.55` | `189.61` | `97.3%` | `6.20e-06` |
-| `f32` | `512×512×512` | **`298.76`** | `261.05` | **`114.4%`** | `1.77e-05` |
-| `f32` | `1024×1024×1024` | **`315.01`** | `222.02` | **`141.9%`** | `3.20e-05` |
-| `f32` | `4×1024×1024` (Thin-M) | **`58.18`** | `20.52` | **`283.5%`** | `1.39e-05` |
-| `f32` | `64×1024×1024` | **`164.88`** | `127.51` | **`129.3%`** | `3.00e-05` |
-| `f32` | `1×1024×1024` (GEMV) | `10.03` | `27.09` | `37.0%` | `1.08e-05` |
-| `f32` | `512×256×512` | `198.47` | `287.32` | `69.1%` | `7.39e-06` |
-| `f64` | `256×256×256` | **`102.20`** | `93.30` | **`109.5%`** | `9.18e-15` |
-| `f64` | `512×512×512` | **`117.03`** | `90.85` | **`128.8%`** | `2.70e-14` |
+| `f32` | `256×256×256` | `114.65` | `136.06` | `84.3%` | `6.20e-06` |
+| `f32` | `512×512×512` | **`196.91`** | `164.74` | **`119.5%`** | `1.77e-05` |
+| `f32` | `1024×1024×1024` | `178.32` | `177.86` | `100.3%` | `3.20e-05` |
+| `f32` | `4×1024×1024` (Thin-M) | **`22.68`** | `15.86` | **`143.0%`** | `1.39e-05` |
+| `f32` | `64×1024×1024` | `93.88` | `119.62` | `78.5%` | `3.00e-05` |
+| `f32` | `1×1024×1024` (GEMV) | `9.18` | `15.94` | `57.6%` | `1.08e-05` |
+| `f32` | `512×256×512` | `163.32` | `163.33` | `100.0%` | `7.39e-06` |
+| `f64` | `256×256×256` | `61.32` | `75.63` | `81.1%` | `9.18e-15` |
+| `f64` | `512×512×512` | `78.40` | `86.18` | `91.0%` | `2.70e-14` |
 | `f64` | `1024×1024×1024` | **`94.68`** | `76.53` | **`123.7%`** | `5.12e-14` |
 | `f64` | `4×1024×1024` (Thin-M) | `15.74` | `17.10` | `92.1%` | `2.46e-14` |
 

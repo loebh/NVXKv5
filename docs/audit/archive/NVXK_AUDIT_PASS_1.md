@@ -110,7 +110,7 @@ Trong `README.md`, dự án mô tả luồng thống nhất một chiều từ L
 | **MED-12** | Medium | Numerical / Edge Case | `src/backends/highway/nvxk_highway_kernels-inl.h:265-283` | `LayerNormF32` chia cho `0` sinh `NaN` khi `eps == 0` và đầu vào hằng số; dùng tổng `float` đơn chính xác dễ mất chữ số | Static Code | 
 | **LOW-01** | Low | UI/UX / Consistency | `ui/web/index.html:433, 545, 570, 1204-1209, 1522, 2014, 2041, 2061` | Nhiều bất nhất nhỏ: nút `btnMonPause` không đổi nhãn, hardcode `"OS /proc/stat"`, hardcode `precision:'f32'` ở BLAS/Reliability, footprint mặc định 768 KiB giả khi rỗng | Static Code | 
 | **LOW-02** | Low | UI/UX / Insights Drift | `benchmark/insights/insights_engine.cpp:50, 72, 101, 161, 202` | Insights nhắc tên tab cũ (`Numerical Reliability`, `Memory Analysis`, `Top Functions`) và "error heatmap" không tồn tại trên Web UI | Static Code | 
-| **LOW-03** | Low | Build & Repo Hygiene | `CMakeLists.txt:22, 143-162`, `makefile:1`, `InstallationLog.txt` | Tùy chọn chết `NVXK_PORTABLE_BINARY`, phiên bản `makefile` lệch (`v4.0.0` vs `v5.0.0`), `nvxk_shared` thiếu OpenBLAS, commit nhầm `InstallationLog.txt` lộ đường dẫn cá nhân | Static Code | 
+| **LOW-03** | Low | Build & Repo Hygiene | `CMakeLists.txt:22, 143-162`, `makefile:1`, `InstallationLog.txt` | Tùy chọn chết `NVXK_PORTABLE_BINARY`, phiên bản `makefile` lệch (`v4.0.0` vs `v5`), `nvxk_shared` thiếu OpenBLAS, commit nhầm `InstallationLog.txt` lộ đường dẫn cá nhân | Static Code | 
 
 ## 4. Detailed Findings (Chi tiết từng Phát hiện)
 
@@ -677,7 +677,7 @@ Trong `README.md`, dự án mô tả luồng thống nhất một chiều từ L
 
   2. `monThreadInfo` (`570`) ghi cứng `"OS /proc/stat"` ngay cả khi chạy trên Windows (`GetSystemTimes`).
 
-  3. `sideVersion` (`433`) ghi cứng `"Core v3.0.0 / Unified v5.0.0"`, không đọc từ `st.version` / `st.unified_version`.
+  3. `sideVersion` (`433`) ghi cứng `"Core v3.0.0 / Unified v5"`, không đọc từ `st.version` / `st.unified_version`.
 
   4. `renderMemoryPipeline()` (`1522`) gán giả `footprint = 256 * 256 * 3 * 4` (768 KiB) khi `state.history` rỗng, khiến trang Memory Intelligence hiển thị trạng thái `L3-resident` giả dù chưa chạy workload nào.
 
@@ -687,7 +687,7 @@ Trong `README.md`, dự án mô tả luồng thống nhất một chiều từ L
 
   7. `run_matrix_lab_operation` cho `vector_add` (`nvxk_adapter.cpp:364-435`) bỏ qua trường `backend` người dùng chọn và luôn gọi `vector_add_avx2`.
 
-* **Root Cause:** Các chi tiết hoàn thiện giao diện bị bỏ sót khi chuyển từ bản cũ sang v5.0.
+* **Root Cause:** Các chi tiết hoàn thiện giao diện bị bỏ sót khi chuyển từ bản cũ sang v5.
 
 * **Real-World Impact:** Giảm tính chuyên nghiệp và độ tin cậy khi trình diễn trực tiếp trước hội đồng.
 
@@ -729,7 +729,7 @@ Trong `README.md`, dự án mô tả luồng thống nhất một chiều từ L
 
   * `CMakeLists.txt:143-162`: `NVXK_USE_OPENBLAS` chỉ link vào `nvxk_core`, không link vào `nvxk_shared`.
 
-  * `makefile:1` ghi `v4.0.0` và mặc định `ENABLE_HWLOC ?= 0`, trong khi `CMakeLists.txt:2, 15` ghi `VERSION 5.0.0` và `NVXK_ENABLE_HWLOC ON`.
+  * `makefile:1` ghi `v4.0.0` và mặc định `ENABLE_HWLOC ?= 0`, trong khi `CMakeLists.txt:2, 15` ghi `VERSION 5` và `NVXK_ENABLE_HWLOC ON`.
 
 * **Root Cause:** Cập nhật không đồng bộ giữa `CMakeLists.txt`, `makefile` và không thêm `InstallationLog.txt` vào `.gitignore`.
 

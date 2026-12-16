@@ -1,4 +1,4 @@
-// Google Highway 1.4.0 SIMD Kernels for NVXK Unified Computing Engine v5.0.0
+// Google Highway 1.4.0 SIMD Kernels for NVXK Unified Computing Engine v5
 // Compiled across all supported ISA targets via hwy/foreach_target.h for runtime dispatch.
 
 #if defined(NVXK_HIGHWAY_KERNELS_INL_H_) == defined(HWY_TARGET_TOGGLE)
@@ -417,8 +417,10 @@ static inline void Gemv4RowsF32(const float* HWY_RESTRICT a0, const float* HWY_R
 }
 
 void GemvF32(size_t M, size_t K, float alpha, const float* A, size_t lda,
-             const float* x, float beta, float* y) {
-    const int cfg_max_t = nvxk::get_runtime_config().max_threads;
+             const float* x, float beta, float* y, int max_threads_override) {
+    const int cfg_max_t = (max_threads_override > 0)
+                              ? max_threads_override
+                              : nvxk::get_runtime_config().max_threads;
     const size_t m4 = M / 4;
 #if defined(_OPENMP)
     const bool allow_omp = (cfg_max_t != 1);
@@ -426,8 +428,8 @@ void GemvF32(size_t M, size_t K, float alpha, const float* A, size_t lda,
                           M <= static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max()) &&
                           K > 0 && M >= 65536 / K);
     const int phys_cores = std::max(1, ::XK_get_active_profile().hw.physical_cores);
-    const int auto_t = std::min(omp_get_max_threads(), phys_cores);
-    const int nth = (cfg_max_t > 1) ? cfg_max_t : std::max(1, auto_t);
+    const int auto_t = std::max(1, std::min(omp_get_max_threads(), phys_cores));
+    const int nth = (cfg_max_t > 1) ? std::min(cfg_max_t, omp_get_max_threads()) : auto_t;
     const std::ptrdiff_t m4_signed = static_cast<std::ptrdiff_t>(m4);
 #pragma omp parallel for schedule(static) num_threads(nth) if(use_omp)
     for (std::ptrdiff_t b = 0; b < m4_signed; ++b) {
@@ -450,16 +452,18 @@ void GemvF32(size_t M, size_t K, float alpha, const float* A, size_t lda,
 }
 
 void GemvF64(size_t M, size_t K, double alpha, const double* A, size_t lda,
-             const double* x, double beta, double* y) {
-    const int cfg_max_t = nvxk::get_runtime_config().max_threads;
+             const double* x, double beta, double* y, int max_threads_override) {
+    const int cfg_max_t = (max_threads_override > 0)
+                              ? max_threads_override
+                              : nvxk::get_runtime_config().max_threads;
 #if defined(_OPENMP)
     const bool allow_omp = (cfg_max_t != 1);
     const bool use_omp = allow_omp && (M >= 64 &&
                           M <= static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max()) &&
                           K > 0 && M >= 65536 / K);
     const int phys_cores = std::max(1, ::XK_get_active_profile().hw.physical_cores);
-    const int auto_t = std::min(omp_get_max_threads(), phys_cores);
-    const int nth = (cfg_max_t > 1) ? cfg_max_t : std::max(1, auto_t);
+    const int auto_t = std::max(1, std::min(omp_get_max_threads(), phys_cores));
+    const int nth = (cfg_max_t > 1) ? std::min(cfg_max_t, omp_get_max_threads()) : auto_t;
     const std::ptrdiff_t m_signed = static_cast<std::ptrdiff_t>(M);
 #pragma omp parallel for schedule(static) num_threads(nth) if(use_omp)
     for (std::ptrdiff_t i_s = 0; i_s < m_signed; ++i_s) {

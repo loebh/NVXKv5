@@ -226,11 +226,14 @@ int main() {
         const size_t n_imp = reg_engine.import_csv_results(bad_csv, "CSV:bad");
         std::remove(bad_csv.c_str());
         assert(n_imp == 1);
+        (void)n_imp;
         auto hist = reg_engine.get_history();
         assert(!hist.empty());
         const auto& last = hist.back();
         assert(last.validation.executed && !last.validation.passed);
         assert(last.sample_count == 0);
+        (void)hist;
+        (void)last;
     }
 
     std::cout << "[PASS] All NVXK Web Performance Engineering Workbench C++17 integration tests succeeded.\n";

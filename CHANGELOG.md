@@ -1,6 +1,14 @@
 # NVXK Changelog
 
-## [5.0.1] — Pass-2 Deep Audit, 24-Symbol C ABI & AxisM Double-Buffering
+## [V5.0.0] — Final square-GEMM and vector dispatch refinement
+
+### Verified 2026-12-14
+- **FP32 medium-square N-axis planner:** 384–512 dimensional FP32 square plans can select N-axis for 2–4 thread workloads. Controlled i7-7700 512³ 4T M/N test: M-axis `159.885 GFLOPS`, N-axis `174.545 GFLOPS` (+9.17%). NumPy/SciPy-OpenBLAS 0.3.34 comparison: NVXK `196.91 GFLOPS`, OpenBLAS `164.74 GFLOPS` (119.5%) at 512³; 1024³ was 178.32 vs 177.86 (100.3%). FP32 512×256×512 reached 163.32 vs 163.33.
+- **FP64 axis isolation:** 15-run 512³ FP64 4T test retained M-axis: M `92.974 GFLOPS`, N `87.893 GFLOPS` (M +5.78%). No FP64 axis change was made.
+- **Elementwise AVX2 routing:** FP32/FP64 add/sub/mul use native AVX2 under Auto for large vectors; explicit Scalar/Highway selections remain authoritative. Exact 4096-element add/sub/mul equivalence and Scalar runtime-override tests pass.
+- **Release metadata:** CMake project, C/C++ APIs, CLI, workbench REST/UI and SBOM consistently identify `NVXK V5.0.0`.
+
+## [v5] — Deep Audit, 24-Symbol C ABI & AxisM Double-Buffering
 ### Added & Optimized
 - **Budget-Aware Double-Buffered `B_packed` in `AxisM` (`src/nvxk_kernels_avx2.cpp`)**: Implemented 64-byte-aligned ping-pong `B_packed` buffers across all 4 `AxisM` loops (`f32`/`f64`, standard & generalized BLAS), cutting OpenMP barrier synchronizations by 50% with automatic single-buffer fallback under tight memory budgets. Verified on Intel Core i7-7700 (4T): **315.01 GFLOPS (`141.9%` OpenBLAS)** on `f32 1024³`, **298.76 GFLOPS (`114.4%`)** on `f32 512³`, **117.03 GFLOPS (`128.8%`)** on `f64 512³`, and **58.18 GFLOPS (`283.5%`)** on `f32 4×1024×1024`.
 - **Expanded Stable C99 ABI (`include/nvxk_c.h`, `src/nvxk_api.cpp`)**: Added 10 `NVXK_API` wrappers (`nvxk_ssyrk`, `nvxk_dsyrk`, `nvxk_strsm_lower_left`, `nvxk_dtrsm_lower_left`, `nvxk_svec_add`, `nvxk_svec_dot`, `nvxk_sgelu`, `nvxk_ssoftmax`, `nvxk_slayernorm`, `nvxk_sgemv`) and enabled `-fvisibility=hidden` on `libnvxk.so`/DLL (exactly 24 public symbols exported, 0 internal symbols leaked).
@@ -10,7 +18,7 @@
 - **Web UI**: Added floating `☰ Hiện Menu` restore button when `sidebar-hidden` is active, fixed `openKnowledge('gflops')` Roofline link, guarded `actualUs > 0` in `verifyPlanLive`, reset Experiment Studio KPIs/table on Clear History, enabled HiDPI scaling on `drawErrorHeatmap`, and fixed `MiB`/`GiB` labels.
 - **Build, Scripts & Hygiene**: Restored `nvxk-test-san` to `make test-san`, unified duplicate `hwloc` singletons in `src/topology/nvxk_topology.cpp`, fixed linking in `scripts/bench_memory_budget.py` and binary path in `scripts/run_experiments.sh`, added `_MSVC_LANG` handling in `cpu_diagnostics.cpp`, and synced `docs/NVXK_MASTER_AUDIT.md`.
 
-## [5.0.0] — NVXK Unified Computing Engine v5.0.0 (Audited & Optimized)
+## [v5] — NVXK Unified Computing Engine v5 (Audited & Optimized)
 ### Critical & High Security / Reliability Fixes (Wave 1)
 - **CRIT-01:** Replaced naive string-find JSON extractors in `ui/server/http_server.cpp` with a compliant RFC 8259 recursive-descent `JsonParser`; unified `/api/matrix_lab/blas` response with `"ok"` + `"success"`.
 - **CRIT-02:** Fixed `state_mutex_` self-deadlock inside `WorkbenchEngine::worker_loop` `catch` block.
@@ -29,7 +37,7 @@
 
 ### UI/UX, Integration & Hygiene (Wave 2 & Wave 4)
 - Connected `nvxk::RuntimeConfig` to Planner/Benchmark/BLAS; fixed `cfgGemmBackend` (`nvxk-native`) + added `POST /api/config/reset`; added `OFFLINE` state detection, `try/catch/finally` guards, KPI reset on `Clear History`, 16×16 Error Heatmap canvas, Log keyword search, session/shape-filtered Scaling Chart, WCAG AA contrast, `:focus-visible`/ARIA, and responsive `<=768px`/`<=480px` horizontal nav (no hamburger menu).
-- Removed stray `InstallationLog.txt`; synced `makefile` (`v5.0.0` + `workbench-test-san`) and `CMakeLists.txt` (`NVXK_PORTABLE_BINARY`, `nvxk_shared` OpenBLAS); locked thread counts in `scripts/bench_vs_openblas.py`; archived original PASS 1–3 untouched in `docs/audit/archive/`.
+- Removed stray `InstallationLog.txt`; synced `makefile` (`v5` + `workbench-test-san`) and `CMakeLists.txt` (`NVXK_PORTABLE_BINARY`, `nvxk_shared` OpenBLAS); locked thread counts in `scripts/bench_vs_openblas.py`; archived original PASS 1–3 untouched in `docs/audit/archive/`.
 
 # Changelog
 

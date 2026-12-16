@@ -1,4 +1,4 @@
-# NVXK v3.0 User Guide
+# NVXK V5.0.0 User Guide
 
 ## 1. CLI Benchmark Suite (`nvxk.exe`)
 ```bash
