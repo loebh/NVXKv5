@@ -351,6 +351,18 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
         }
     }
 
+    // M == 1 GEMV (RowMajor, NoTrans B, tight lds): the register-resident
+    // Avx2GemvRow1 kernel needs 0 KiB workspace and handles any alpha/beta.
+    if (sizeof(T) == sizeof(float) && M == 1 && !ta && !tb &&
+        ldb == N && ldc == N && XK_has_avx2_fma()) {
+        xk_internal::gemm_avx2_gemv_row1_f32(
+            reinterpret_cast<const float*>(A), reinterpret_cast<const float*>(B),
+            reinterpret_cast<float*>(C), K, N,
+            static_cast<float>(alpha), static_cast<float>(beta),
+            plan.threads, actual_thread_count);
+        return plan;
+    }
+
     // Enforce workspace budget when general BLAS path uses packed BLIS kernels on Thin-M/Thin-N shapes
     if (XK_has_avx2_fma() &&
         (plan.kernel == XK_KernelKind::Avx2ThinM || plan.kernel == XK_KernelKind::Avx2ThinN)) {

@@ -644,70 +644,89 @@ static XK_TARGET_AVX2_FMA void micro_6x16_full_asm_f32(
 #endif
 
 // ============================================================================
+// Avx2GemvRow1: M=1 f32 GEMV micro-kernel (AVX2+FMA, 0 KiB workspace, no packing)
+// Register-resident output accumulators (8 YMM = 64 columns per tile) stream B
+// row-major along k: each B cache line is consumed exactly once, C is touched
+// only once per tile (no load/store in the k loop) and no store-to-load 4K
+// aliasing is possible because the k loop performs no stores.
+// ============================================================================
+static XK_TARGET_AVX2_FMA void gemv_row1_strip_f32(
+    const float* XK_RESTRICT A, const float* XK_RESTRICT B, float* XK_RESTRICT C,
+    size_t K, size_t N, float alpha, float beta,
+    size_t j_begin, size_t j_end) {
+    const __m256 valpha = _mm256_set1_ps(alpha);
+    const __m256 vbeta = _mm256_set1_ps(beta);
+    size_t j = j_begin;
+    for (; j + 63 < j_end; j += 64) {
+        __m256 c0 = _mm256_setzero_ps(), c1 = _mm256_setzero_ps(),
+               c2 = _mm256_setzero_ps(), c3 = _mm256_setzero_ps(),
+               c4 = _mm256_setzero_ps(), c5 = _mm256_setzero_ps(),
+               c6 = _mm256_setzero_ps(), c7 = _mm256_setzero_ps();
+        const float* bp = B + j;
+        for (size_t k = 0; k < K; ++k) {
+            const __m256 a = _mm256_broadcast_ss(A + k);
+            c0 = _mm256_fmadd_ps(a, _mm256_loadu_ps(bp + 0), c0);
+            c1 = _mm256_fmadd_ps(a, _mm256_loadu_ps(bp + 8), c1);
+            c2 = _mm256_fmadd_ps(a, _mm256_loadu_ps(bp + 16), c2);
+            c3 = _mm256_fmadd_ps(a, _mm256_loadu_ps(bp + 24), c3);
+            c4 = _mm256_fmadd_ps(a, _mm256_loadu_ps(bp + 32), c4);
+            c5 = _mm256_fmadd_ps(a, _mm256_loadu_ps(bp + 40), c5);
+            c6 = _mm256_fmadd_ps(a, _mm256_loadu_ps(bp + 48), c6);
+            c7 = _mm256_fmadd_ps(a, _mm256_loadu_ps(bp + 56), c7);
+            bp += N;
+        }
+        if (beta == 0.0f) {
+            _mm256_storeu_ps(C + j + 0, _mm256_mul_ps(c0, valpha));
+            _mm256_storeu_ps(C + j + 8, _mm256_mul_ps(c1, valpha));
+            _mm256_storeu_ps(C + j + 16, _mm256_mul_ps(c2, valpha));
+            _mm256_storeu_ps(C + j + 24, _mm256_mul_ps(c3, valpha));
+            _mm256_storeu_ps(C + j + 32, _mm256_mul_ps(c4, valpha));
+            _mm256_storeu_ps(C + j + 40, _mm256_mul_ps(c5, valpha));
+            _mm256_storeu_ps(C + j + 48, _mm256_mul_ps(c6, valpha));
+            _mm256_storeu_ps(C + j + 56, _mm256_mul_ps(c7, valpha));
+        } else {
+            _mm256_storeu_ps(C + j + 0, _mm256_fmadd_ps(vbeta, _mm256_loadu_ps(C + j + 0), _mm256_mul_ps(c0, valpha)));
+            _mm256_storeu_ps(C + j + 8, _mm256_fmadd_ps(vbeta, _mm256_loadu_ps(C + j + 8), _mm256_mul_ps(c1, valpha)));
+            _mm256_storeu_ps(C + j + 16, _mm256_fmadd_ps(vbeta, _mm256_loadu_ps(C + j + 16), _mm256_mul_ps(c2, valpha)));
+            _mm256_storeu_ps(C + j + 24, _mm256_fmadd_ps(vbeta, _mm256_loadu_ps(C + j + 24), _mm256_mul_ps(c3, valpha)));
+            _mm256_storeu_ps(C + j + 32, _mm256_fmadd_ps(vbeta, _mm256_loadu_ps(C + j + 32), _mm256_mul_ps(c4, valpha)));
+            _mm256_storeu_ps(C + j + 40, _mm256_fmadd_ps(vbeta, _mm256_loadu_ps(C + j + 40), _mm256_mul_ps(c5, valpha)));
+            _mm256_storeu_ps(C + j + 48, _mm256_fmadd_ps(vbeta, _mm256_loadu_ps(C + j + 48), _mm256_mul_ps(c6, valpha)));
+            _mm256_storeu_ps(C + j + 56, _mm256_fmadd_ps(vbeta, _mm256_loadu_ps(C + j + 56), _mm256_mul_ps(c7, valpha)));
+        }
+    }
+    for (; j + 7 < j_end; j += 8) {
+        __m256 c0 = _mm256_setzero_ps();
+        const float* bp = B + j;
+        for (size_t k = 0; k < K; ++k) {
+            c0 = _mm256_fmadd_ps(_mm256_broadcast_ss(A + k), _mm256_loadu_ps(bp), c0);
+            bp += N;
+        }
+        c0 = _mm256_mul_ps(c0, valpha);
+        if (beta != 0.0f) {
+            c0 = _mm256_fmadd_ps(vbeta, _mm256_loadu_ps(C + j), c0);
+        }
+        _mm256_storeu_ps(C + j, c0);
+    }
+    for (; j < j_end; ++j) {
+        float acc = 0.0f;
+        for (size_t k = 0; k < K; ++k) acc += A[k] * B[k * N + j];
+        acc *= alpha;
+        C[j] = (beta == 0.0f) ? acc : acc + beta * C[j];
+    }
+}
+
+// ============================================================================
 // Zero-Pack Thin-M Streaming AVX2+FMA Kernel (M in 1..4)
 // Eliminates 33%-83% wasted FMAs and 100% of packing overhead for GEMV / low-batch.
 // ============================================================================
 static XK_TARGET_AVX2_FMA void thin_m_strip_f32(
     const float* XK_RESTRICT A, const float* XK_RESTRICT B, float* XK_RESTRICT C,
     size_t M, size_t K, size_t N, size_t j_begin, size_t j_end) {
-    // M is 1..4; process 32 columns per step for M=1..2, 16 columns per step for M=3..4
+    // M is 1..4; M=1 uses the register-resident Avx2GemvRow1 kernel,
+    // M=2 processes 32 columns per step, M=3..4 24 columns per step.
     if (M == 1) {
-        // L1d-tiled k-outer (4x unrolled) / j-inner sequential row streaming:
-        // Eliminates 4 KiB L1d set-aliasing misses when N is a power of 2 (e.g., 1x1024x1024).
-        constexpr size_t kJTile = 256;
-        for (size_t jb = j_begin; jb < j_end; jb += kJTile) {
-            const size_t je = std::min(j_end, jb + kJTile);
-            for (size_t j = jb; j < je; ++j) C[j] = 0.0f;
-
-            size_t k = 0;
-            for (; k + 3 < K; k += 4) {
-                const __m256 a0 = _mm256_broadcast_ss(&A[k + 0]);
-                const __m256 a1 = _mm256_broadcast_ss(&A[k + 1]);
-                const __m256 a2 = _mm256_broadcast_ss(&A[k + 2]);
-                const __m256 a3 = _mm256_broadcast_ss(&A[k + 3]);
-                const float* b0 = &B[(k + 0) * N];
-                const float* b1 = &B[(k + 1) * N];
-                const float* b2 = &B[(k + 2) * N];
-                const float* b3 = &B[(k + 3) * N];
-                size_t j = jb;
-                for (; j + 15 < je; j += 16) {
-                    __m256 c0 = _mm256_loadu_ps(&C[j + 0]);
-                    __m256 c1 = _mm256_loadu_ps(&C[j + 8]);
-                    c0 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(b0 + j + 0), c0);
-                    c1 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(b0 + j + 8), c1);
-                    c0 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(b1 + j + 0), c0);
-                    c1 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(b1 + j + 8), c1);
-                    c0 = _mm256_fmadd_ps(a2, _mm256_loadu_ps(b2 + j + 0), c0);
-                    c1 = _mm256_fmadd_ps(a2, _mm256_loadu_ps(b2 + j + 8), c1);
-                    c0 = _mm256_fmadd_ps(a3, _mm256_loadu_ps(b3 + j + 0), c0);
-                    c1 = _mm256_fmadd_ps(a3, _mm256_loadu_ps(b3 + j + 8), c1);
-                    _mm256_storeu_ps(&C[j + 0], c0);
-                    _mm256_storeu_ps(&C[j + 8], c1);
-                }
-                for (; j + 7 < je; j += 8) {
-                    __m256 c0 = _mm256_loadu_ps(&C[j]);
-                    c0 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(b0 + j), c0);
-                    c0 = _mm256_fmadd_ps(a1, _mm256_loadu_ps(b1 + j), c0);
-                    c0 = _mm256_fmadd_ps(a2, _mm256_loadu_ps(b2 + j), c0);
-                    c0 = _mm256_fmadd_ps(a3, _mm256_loadu_ps(b3 + j), c0);
-                    _mm256_storeu_ps(&C[j], c0);
-                }
-                for (; j < je; ++j) {
-                    C[j] += A[k + 0] * b0[j] + A[k + 1] * b1[j] + A[k + 2] * b2[j] + A[k + 3] * b3[j];
-                }
-            }
-            for (; k < K; ++k) {
-                const __m256 a0 = _mm256_broadcast_ss(&A[k]);
-                const float* b0 = &B[k * N];
-                size_t j = jb;
-                for (; j + 7 < je; j += 8) {
-                    __m256 c0 = _mm256_loadu_ps(&C[j]);
-                    c0 = _mm256_fmadd_ps(a0, _mm256_loadu_ps(b0 + j), c0);
-                    _mm256_storeu_ps(&C[j], c0);
-                }
-                for (; j < je; ++j) C[j] += A[k] * b0[j];
-            }
-        }
+        gemv_row1_strip_f32(A, B, C, K, N, 1.0f, 0.0f, j_begin, j_end);
         return;
     }
 
@@ -2692,6 +2711,53 @@ void gemm_avx2_thin_m_f64(const double* A, const double* B, double* C,
     scalar_gemm_f64(A, B, C, M, K, N, thread_count, actual_thread_count);
 }
 
+void gemm_avx2_gemv_row1_f32(const float* A, const float* B, float* C,
+                            size_t K, size_t N, float alpha, float beta,
+                            int thread_count, int* actual_thread_count) {
+    if (actual_thread_count != nullptr) *actual_thread_count = 1;
+#if XK_ENABLE_X86_AVX2_DISPATCH
+    if (XK_has_avx2_fma() && K > 0 && N > 0) {
+#if defined(_OPENMP)
+        // Pure N-axis split: strips are independent (no barrier inside the region).
+        constexpr size_t strip_unit = 64;
+        const size_t num_strips = (N / strip_unit) + ((N % strip_unit) != 0 ? 1 : 0);
+        if (thread_count > 1 && num_strips > 1) {
+            const int tc = static_cast<int>(
+                std::min(static_cast<size_t>(thread_count), num_strips));
+            #pragma omp parallel num_threads(tc)
+            {
+                const int tid = omp_get_thread_num();
+                const int nth = omp_get_num_threads();
+                #pragma omp single nowait
+                {
+                    if (actual_thread_count != nullptr) *actual_thread_count = nth;
+                }
+                const size_t s_begin =
+                    (num_strips * static_cast<size_t>(tid)) / static_cast<size_t>(nth);
+                const size_t s_end =
+                    (num_strips * static_cast<size_t>(tid + 1)) / static_cast<size_t>(nth);
+                const size_t j_begin = s_begin * strip_unit;
+                const size_t j_end = std::min(N, s_end * strip_unit);
+                if (j_begin < j_end) {
+                    gemv_row1_strip_f32(A, B, C, K, N, alpha, beta, j_begin, j_end);
+                }
+            }
+            return;
+        }
+#else
+        (void)thread_count;
+#endif
+        gemv_row1_strip_f32(A, B, C, K, N, alpha, beta, 0, N);
+        return;
+    }
+#else
+    (void)thread_count;
+#endif
+    scalar_gemm_blas_f32(XK_Transpose::NoTrans, XK_Transpose::NoTrans,
+                         1, N, K, alpha, A, K, B, N, beta, C, N,
+                         thread_count, actual_thread_count);
+}
+
 void gemm_avx2_thin_m_f32(const float* A, const float* B, float* C,
                           size_t M, size_t K, size_t N,
                           int thread_count, int* actual_thread_count) {
@@ -2699,7 +2765,7 @@ void gemm_avx2_thin_m_f32(const float* A, const float* B, float* C,
 #if XK_ENABLE_X86_AVX2_DISPATCH
     if (XK_has_avx2_fma() && M >= 1 && M <= 4) {
 #if defined(_OPENMP)
-        const size_t strip_unit = (M <= 2) ? 32 : 24;
+        const size_t strip_unit = (M == 1) ? 64 : ((M == 2) ? 32 : 24);
         const size_t num_strips = (N / strip_unit) + ((N % strip_unit) != 0 ? 1 : 0);
         if (thread_count > 1 && num_strips > 1) {
             const int tc = static_cast<int>(

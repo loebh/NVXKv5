@@ -312,6 +312,113 @@ void test_thin_m_streaming_and_n_axis() {
     }
 }
 
+void test_gemv_row1_register_kernel() {
+    // Avx2GemvRow1 (M=1): odd N/K tails, 64-wide register tile boundaries
+    // (N % 64), alpha/beta accumulation and the NaN-safe beta == 0 contract.
+    struct Shape { size_t K, N; };
+    const Shape shapes[] = {
+        {13, 17}, {257, 65}, {137, 149}, {64, 1000}, {512, 1024}
+    };
+    XK_Workspace ws(8 * 1024 * 1024);
+    for (const Shape& s : shapes) {
+        std::vector<float> A(s.K), B(s.K * s.N), C(s.N);
+        for (size_t i = 0; i < s.K; ++i) {
+            A[i] = static_cast<float>(static_cast<int>(i % 9) - 4) * 0.5f;
+        }
+        for (size_t i = 0; i < s.K * s.N; ++i) {
+            B[i] = static_cast<float>(static_cast<int>(i % 7) - 3) * 0.25f;
+        }
+        std::vector<double> ref;
+        compute_ref_f64(A, B, ref, 1, s.K, s.N);
+
+        // Auto planner path (M=1 selects Avx2ThinM on AVX2 CPUs)
+        {
+            XK_WorkloadDesc desc(1, s.K, s.N);
+            desc.mode = XK_ExecMode::Auto;
+            int used = 0;
+            fill_nan(C);
+            XK_ExecutionPlan p =
+                XK_gemm_ex(A.data(), B.data(), C.data(), desc, &ws, nullptr, &used);
+            check_gemm_f32_close(ref, C, s.K);
+            XK_CHECK(p.required_workspace_bytes == 0);
+            if (XK_has_avx2_fma() && s.N >= 16 && s.K >= 8) {
+                XK_CHECK(p.kernel == XK_KernelKind::Avx2ThinM);
+            }
+        }
+
+        // Manual multi-thread plan (exercises the barrier-free N-axis strip split)
+        for (int t : {2, 4}) {
+            XK_WorkloadDesc desc(1, s.K, s.N);
+            desc.mode = XK_ExecMode::Manual;
+            desc.manual_threads = t;
+            int used = 0;
+            fill_nan(C);
+            XK_gemm_ex(A.data(), B.data(), C.data(), desc, &ws, nullptr, &used);
+            check_gemm_f32_close(ref, C, s.K);
+            XK_CHECK(used >= 1 && used <= t);
+        }
+
+        // Generalized BLAS path: alpha/beta accumulation with a padded A stride
+        // (lda != K still uses Avx2GemvRow1 because ldb == N and ldc == N).
+        {
+            const size_t lda = s.K + 3;
+            std::vector<float> Ap(lda), Cp(s.N);
+            for (size_t i = 0; i < s.K; ++i) Ap[i] = A[i];
+            for (size_t i = s.K; i < lda; ++i) Ap[i] = 99.0f;  // padding canaries
+            std::vector<double> c_init(s.N);
+            for (size_t j = 0; j < s.N; ++j) {
+                Cp[j] = static_cast<float>(static_cast<int>(j % 5) - 2) * 0.125f;
+                c_init[j] = static_cast<double>(Cp[j]);
+            }
+            const float alpha = 1.5f, beta = -0.5f;
+            XK_gemm_blas(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                         XK_Transpose::NoTrans, 1, s.N, s.K,
+                         alpha, Ap.data(), lda, B.data(), s.N,
+                         beta, Cp.data(), s.N);
+            for (size_t j = 0; j < s.N; ++j) {
+                const double expect = static_cast<double>(alpha) * ref[j] +
+                                      static_cast<double>(beta) * c_init[j];
+                const double tol = 1e-3 + (1e-4 + 1e-6 * static_cast<double>(s.K)) *
+                                             std::max(1.0, std::fabs(expect));
+                XK_CHECK(std::isfinite(Cp[j]));
+                XK_CHECK(std::fabs(static_cast<double>(Cp[j]) - expect) <= tol);
+            }
+        }
+
+        // beta == 0 must ignore (possibly NaN) C
+        {
+            fill_nan(C);
+            XK_gemm_blas(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                         XK_Transpose::NoTrans, 1, s.N, s.K,
+                         2.0f, A.data(), s.K, B.data(), s.N,
+                         0.0f, C.data(), s.N);
+            std::vector<double> ref2(ref.size());
+            for (size_t j = 0; j < s.N; ++j) ref2[j] = 2.0 * ref[j];
+            check_gemm_f32_close(ref2, C, s.K);
+        }
+
+        // Padded ldb/ldc must safely fall back to the general BLIS path.
+        {
+            const size_t ldb = s.N + 5, ldc = s.N + 4;
+            std::vector<float> Bp(s.K * ldb, 0.0f), Cp(ldc, -7.0f);
+            for (size_t k = 0; k < s.K; ++k) {
+                for (size_t j = 0; j < s.N; ++j) Bp[k * ldb + j] = B[k * s.N + j];
+            }
+            XK_gemm_blas(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                         XK_Transpose::NoTrans, 1, s.N, s.K,
+                         1.0f, A.data(), s.K, Bp.data(), ldb,
+                         0.0f, Cp.data(), ldc);
+            for (size_t j = 0; j < s.N; ++j) {
+                const double tol = 1e-3 + (1e-4 + 1e-6 * static_cast<double>(s.K)) *
+                                             std::max(1.0, std::fabs(ref[j]));
+                XK_CHECK(std::isfinite(Cp[j]));
+                XK_CHECK(std::fabs(static_cast<double>(Cp[j]) - ref[j]) <= tol);
+            }
+            XK_CHECK(Cp[s.N] == -7.0f);  // ldc padding untouched
+        }
+    }
+}
+
 void test_differential_randomized_shapes() {
     std::mt19937 rng(20261124);
     std::uniform_real_distribution<float> dist(-2.0f, 2.0f);
@@ -905,6 +1012,7 @@ int main() {
     test_odd_and_large_k_gemm_f32();
     test_odd_and_large_k_gemm_f64();
     test_thin_m_streaming_and_n_axis();
+    test_gemv_row1_register_kernel();
     test_differential_randomized_shapes();
     test_graceful_memory_budget_clamping();
     test_gemm_omp_respects_plan();
