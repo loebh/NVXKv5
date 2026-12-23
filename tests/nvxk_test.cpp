@@ -501,21 +501,26 @@ void test_planner_small_m_wide_n_axis() {
         const XK_ExecutionPlan p = XK_plan_gemm(wd, prof);
         XK_CHECK(p.axis == XK_ParallelAxis::AxisN);
     }
-    // Regression guard: medium/large squares keep their previous ownership.
+    // Medium square: the AxisM barrier cost exceeds the duplicated A packing,
+    // so the cost model must prefer AxisN (measured 0.1468 vs 0.2690 ms).
     {
         XK_WorkloadDesc wd(256, 256, 256);
         wd.mode = XK_ExecMode::Manual;
         wd.manual_threads = 4;
-        XK_CHECK(XK_plan_gemm(wd, prof).axis == XK_ParallelAxis::AxisM);
+        const XK_ExecutionPlan p = XK_plan_gemm(wd, prof);
+        XK_CHECK(p.axis == XK_ParallelAxis::AxisN);
+        XK_CHECK(p.explanation.reason.find("AxisN") != std::string::npos);
     }
     {
+        // Large square: compute dominates tau_sync, so AxisM (shared A packing)
+        // is kept - measured as fast or faster in interleaved runs.
         XK_WorkloadDesc wd(1024, 1024, 1024);
         wd.mode = XK_ExecMode::Manual;
         wd.manual_threads = 4;
         XK_CHECK(XK_plan_gemm(wd, prof).axis == XK_ParallelAxis::AxisM);
     }
     {
-        // Existing measured 4T 512^2 special case stays AxisN.
+        // Existing measured 4T 512^2 case stays AxisN.
         XK_WorkloadDesc wd(512, 512, 512);
         wd.mode = XK_ExecMode::Manual;
         wd.manual_threads = 4;

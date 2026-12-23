@@ -381,13 +381,27 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
             predict_time_us(M, K, N, eb, mc, kc, nc, t, chosen_axis, is_thin_stream,
                             profile, omp_us);
 
-        // Small-M / wide-N AI shapes (Linear/FFN): AxisM leaves a partial last
-        // wave and every thread walks the shared-B packing barriers, while A
-        // packing on AxisN is cheap because M is small. Let the cost model
-        // decide between both axes instead of never evaluating AxisN.
-        if (!is_thin_stream && t > 1 && eb == sizeof(float) &&
-            M <= 128 && N >= 512 &&
-            workload.manual_axis == XK_ParallelAxis::Auto) {
+        // Compare both axes whenever the axis can actually matter:
+        //  * small-M / wide-N AI shapes: AxisM leaves a partial last wave and
+        //    every thread walks the shared-B packing barriers, while duplicated
+        //    A packing on AxisN is cheap because M is small;
+        //  * medium shapes whose compute time is within ~2 orders of magnitude
+        //    of tau_sync: there the AxisM barrier cost is a real fraction of the
+        //    runtime. Once compute dominates by more, AxisM's shared A packing
+        //    wins and the axis is irrelevant anyway.
+        const double tau_us =
+            std::max(1.0, profile.omp_fork_overhead_us +
+                              profile.omp_barrier_overhead_us);
+        const double compute_1t_us =
+            (flops / std::max(1.0, profile.peak_gflops_1t *
+                                      ((eb == sizeof(double)) ? 0.5 : 1.0) *
+                                      1e9)) *
+            1e6;
+        const bool axis_worth_comparing =
+            !is_thin_stream && t > 1 && eb == sizeof(float) &&
+            workload.manual_axis == XK_ParallelAxis::Auto &&
+            ((M <= 128 && N >= 512) || compute_1t_us <= 64.0 * tau_us);
+        if (axis_worth_comparing) {
             const XK_ParallelAxis alt = (chosen_axis == XK_ParallelAxis::AxisN)
                                             ? XK_ParallelAxis::AxisM
                                             : XK_ParallelAxis::AxisN;
@@ -483,9 +497,14 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
     if (best_smt) oss << " | SMT L2-halved";
     if (best_clamped) oss << " | budget-clamped";
     if (!is_thin_stream && best_axis == XK_ParallelAxis::AxisN && best_t > 1 &&
-        eb == sizeof(float) && M <= 128 && N >= 512) {
-        oss << " | AxisN: small-M/wide-N (M=" << M << "<=128, N=" << N
-            << ") balances the last wave; duplicated A packing is cheap";
+        eb == sizeof(float)) {
+        if (M <= 128 && N >= 512) {
+            oss << " | AxisN: small-M/wide-N (M=" << M << "<=128, N=" << N
+                << ") balances the last wave; duplicated A packing is cheap";
+        } else {
+            oss << " | AxisN: AxisM barrier cost (tau_sync) exceeds duplicated "
+                   "A packing";
+        }
     }
     if (best_t == 1 && max_threads > 1 && workload.mode == XK_ExecMode::Auto) {
         if (is_thin_stream && M == 1 &&
