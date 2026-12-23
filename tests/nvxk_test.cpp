@@ -419,6 +419,47 @@ void test_gemv_row1_register_kernel() {
     }
 }
 
+void test_planner_small_m_wide_n_axis() {
+#if defined(_OPENMP)
+    if (omp_get_max_threads() < 2) return;  // planner caps threads to the OMP limit
+    const XK_HardwareProfile prof = XK_get_active_profile();
+    struct Case { size_t M, K, N; int threads; };
+    // Measured small-M / wide-N AI shapes: AxisN wins on 2/4/8 threads.
+    const Case wide_n[] = {
+        {64, 1024, 1024, 4}, {64, 1024, 1024, 8},
+        {128, 768, 3072, 4}, {128, 3072, 768, 8},
+        {128, 512, 512, 2}
+    };
+    for (const Case& c : wide_n) {
+        XK_WorkloadDesc wd(c.M, c.K, c.N);
+        wd.mode = XK_ExecMode::Manual;
+        wd.manual_threads = c.threads;
+        const XK_ExecutionPlan p = XK_plan_gemm(wd, prof);
+        XK_CHECK(p.axis == XK_ParallelAxis::AxisN);
+    }
+    // Regression guard: medium/large squares keep their previous ownership.
+    {
+        XK_WorkloadDesc wd(256, 256, 256);
+        wd.mode = XK_ExecMode::Manual;
+        wd.manual_threads = 4;
+        XK_CHECK(XK_plan_gemm(wd, prof).axis == XK_ParallelAxis::AxisM);
+    }
+    {
+        XK_WorkloadDesc wd(1024, 1024, 1024);
+        wd.mode = XK_ExecMode::Manual;
+        wd.manual_threads = 4;
+        XK_CHECK(XK_plan_gemm(wd, prof).axis == XK_ParallelAxis::AxisM);
+    }
+    {
+        // Existing measured 4T 512^2 special case stays AxisN.
+        XK_WorkloadDesc wd(512, 512, 512);
+        wd.mode = XK_ExecMode::Manual;
+        wd.manual_threads = 4;
+        XK_CHECK(XK_plan_gemm(wd, prof).axis == XK_ParallelAxis::AxisN);
+    }
+#endif
+}
+
 void test_differential_randomized_shapes() {
     std::mt19937 rng(20261124);
     std::uniform_real_distribution<float> dist(-2.0f, 2.0f);
@@ -1013,6 +1054,7 @@ int main() {
     test_odd_and_large_k_gemm_f64();
     test_thin_m_streaming_and_n_axis();
     test_gemv_row1_register_kernel();
+    test_planner_small_m_wide_n_axis();
     test_differential_randomized_shapes();
     test_graceful_memory_budget_clamping();
     test_gemm_omp_respects_plan();

@@ -366,10 +366,32 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
                 : (use_thin_n
                        ? ((t > 1) ? XK_ParallelAxis::AxisM : XK_ParallelAxis::None)
                        : choose_axis(M, N, eb, t, workload.manual_axis));
+        XK_ParallelAxis chosen_axis = axis;
         double omp_us = 0.0;
-        const double pred_us =
-            predict_time_us(M, K, N, eb, mc, kc, nc, t, axis, is_thin_stream,
+        double pred_us =
+            predict_time_us(M, K, N, eb, mc, kc, nc, t, chosen_axis, is_thin_stream,
                             profile, omp_us);
+
+        // Small-M / wide-N AI shapes (Linear/FFN): AxisM leaves a partial last
+        // wave and every thread walks the shared-B packing barriers, while A
+        // packing on AxisN is cheap because M is small. Let the cost model
+        // decide between both axes instead of never evaluating AxisN.
+        if (!is_thin_stream && t > 1 && eb == sizeof(float) &&
+            M <= 128 && N >= 512 &&
+            workload.manual_axis == XK_ParallelAxis::Auto) {
+            const XK_ParallelAxis alt = (chosen_axis == XK_ParallelAxis::AxisN)
+                                            ? XK_ParallelAxis::AxisM
+                                            : XK_ParallelAxis::AxisN;
+            double omp_alt = 0.0;
+            const double alt_us =
+                predict_time_us(M, K, N, eb, mc, kc, nc, t, alt, false,
+                                profile, omp_alt);
+            if (alt_us < pred_us) {
+                pred_us = alt_us;
+                chosen_axis = alt;
+                omp_us = omp_alt;
+            }
+        }
 
         // Require >= 15% (2-core) or >= 25% (4+ core) predicted speedup before spawning threads
         const double min_mt_speedup = (profile.hw.physical_cores <= 2) ? 1.15 : 1.25;
@@ -384,7 +406,7 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
             best_nc = nc;
             best_smt = smt;
             best_clamped = clamped;
-            best_axis = axis;
+            best_axis = chosen_axis;
             best_omp = omp_us;
             if (fits) found_fitting_blis = true;
         }
@@ -451,6 +473,11 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
         << ")";
     if (best_smt) oss << " | SMT L2-halved";
     if (best_clamped) oss << " | budget-clamped";
+    if (!is_thin_stream && best_axis == XK_ParallelAxis::AxisN && best_t > 1 &&
+        eb == sizeof(float) && M <= 128 && N >= 512) {
+        oss << " | AxisN: small-M/wide-N (M=" << M << "<=128, N=" << N
+            << ") balances the last wave; duplicated A packing is cheap";
+    }
     if (best_t == 1 && max_threads > 1 && workload.mode == XK_ExecMode::Auto) {
         oss << " | stayed 1T (OMP/coherency overhead dominates)";
     }
