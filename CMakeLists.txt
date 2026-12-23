@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(NVXK VERSION 5.0.0 LANGUAGES C CXX)
 
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -76,9 +79,10 @@ if(NVXK_ENABLE_HIGHWAY)
             third_party/highway/hwy/print.cc
             third_party/highway/hwy/abort.cc
         )
-        target_include_directories(nvxk_hwy PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/highway")
+        target_include_directories(nvxk_hwy PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/highway>")
         target_compile_definitions(nvxk_hwy PUBLIC HWY_STATIC_DEFINE)
         target_compile_options(nvxk_hwy PRIVATE ${NVXK_OPT_FLAGS})
+        set_target_properties(nvxk_hwy PROPERTIES POSITION_INDEPENDENT_CODE ON)
         list(APPEND NVXK_SUBSYSTEM_LIBS nvxk_hwy)
         list(APPEND NVXK_SUBSYSTEM_DEFS NVXK_ENABLE_HIGHWAY=1 HWY_STATIC_DEFINE)
         list(APPEND NVXK_SUBSYSTEM_INCS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/highway")
@@ -135,7 +139,7 @@ target_include_directories(nvxk_core
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
-        $<INSTALL_INTERFACE:include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE
         ${NVXK_SUBSYSTEM_INCS}
 )
@@ -231,3 +235,68 @@ if(NVXK_BUILD_WORKBENCH)
         add_test(NAME nvxk_workbench_tests COMMAND workbench-test WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
 endif()
+
+# ============================================================================
+# Installation & package export: find_package(NVXK) -> NVXK::nvxk_core
+# ============================================================================
+set(NVXK_CONFIG_NEEDS_OPENMP FALSE)
+if(OpenMP_CXX_FOUND)
+    set(NVXK_CONFIG_NEEDS_OPENMP TRUE)
+endif()
+set(NVXK_CONFIG_NEEDS_HWY FALSE)
+if(TARGET hwy::hwy)
+    set(NVXK_CONFIG_NEEDS_HWY TRUE)
+endif()
+set(NVXK_CONFIG_NEEDS_HWLOC FALSE)
+if(HWLOC_FOUND)
+    set(NVXK_CONFIG_NEEDS_HWLOC TRUE)
+endif()
+set(NVXK_CONFIG_NEEDS_BLIS FALSE)
+if(BLIS_FOUND)
+    set(NVXK_CONFIG_NEEDS_BLIS TRUE)
+endif()
+set(NVXK_CONFIG_NEEDS_BLAS FALSE)
+if(NVXK_USE_OPENBLAS)
+    set(NVXK_CONFIG_NEEDS_BLAS TRUE)
+endif()
+
+install(TARGETS nvxk_core
+        EXPORT NVXKTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+# Bundled Highway is an internal static dependency of nvxk_core; export it so
+# NVXKTargets.cmake stays self-consistent for static consumers.
+if(TARGET nvxk_hwy)
+    install(TARGETS nvxk_hwy
+            EXPORT NVXKTargets
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
+install(FILES include/nvxk.h include/nvxk_c.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+install(EXPORT NVXKTargets
+        NAMESPACE NVXK::
+        FILE NVXKTargets.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/NVXK)
+
+configure_package_config_file(
+    cmake/NVXKConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/NVXKConfig.cmake"
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/NVXK)
+
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/NVXKConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion)
+
+install(FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/NVXKConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/NVXKConfigVersion.cmake"
+        cmake/FindBLIS.cmake
+        cmake/FindHWLOC.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/NVXK)
