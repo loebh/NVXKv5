@@ -3,22 +3,17 @@
 //
 // Runs a full Pre-LN Transformer encoder block on NVXK public APIs and
 // compares it against an independent scalar (double precision) reference,
-// then prints a per-stage latency breakdown.
-//
-// NOTE on API availability in this repository snapshot:
-//   XK_gemm_fused / XK_EpilogueDesc / XK_gemm_strided_batched_f32 are NOT
-//   declared in include/nvxk.h (or anywhere else in include/). This benchmark
-//   therefore uses the closest existing public primitives without touching
-//   the ABI:
-//     * nvxk::dispatch::gemm_f32  (alpha/beta, transposes, arbitrary ld)
-//     * nvxk::simd::layernorm     (row-wise, gamma/beta/eps)
-//     * nvxk::simd::softmax       (row-wise)
-//     * nvxk::simd::gelu_approx   (GELU epilogue emulation)
-//   Strided-batched attention GEMMs are expressed as one strided GEMM per
-//   head (batch = H), and the fused epilogues (bias / GELU / residual beta=1)
-//   are composed from the primitives above.
+// then prints a per-stage latency breakdown for two weight modes:
+//   * Unpacked  : XK_gemm_fused, B re-packed on every call
+//   * Pre-packed: XK_gemm_fused with XK_PackedMatrixB weights that are packed
+//                 once before the measurement loop (pack_ms is reported
+//                 separately from the steady-state infer_ms)
+// The four projections (QKV, OutProj+Res1, FFN1+GELU, FFN2+Res2) use the
+// fused epilogue; attention GEMMs use nvxk::dispatch::gemm_f32, layer norm and
+// softmax use nvxk::simd.
 // ============================================================================
 #include <nvxk/unified.hpp>
+#include <nvxk.h>
 
 #include <algorithm>
 #include <chrono>
@@ -193,24 +188,42 @@ void parallel_rows(size_t rows, int threads, Fn&& fn) {
 #endif
 }
 
-void add_bias_col(float* c, const float* bias, size_t rows, size_t cols) {
-    for (size_t i = 0; i < rows; ++i) {
-        float* row = c + i * cols;
-        for (size_t j = 0; j < cols; ++j) row[j] += bias[j];
-    }
+// ---------------------------------------------------------------------------
+// Weight modes: unpacked (B re-packed per call) vs pre-packed once
+// ---------------------------------------------------------------------------
+enum class WeightsMode { Unpacked = 0, PrePacked = 1 };
+
+const char* weights_mode_name(WeightsMode m) {
+    return (m == WeightsMode::PrePacked)
+               ? "Pre-packed (XK_PackedMatrixB, packed once)"
+               : "Unpacked (XK_gemm_fused, B packed per call)";
 }
+
+struct PackedWeights {
+    XK_PackedMatrixB w_qkv;
+    XK_PackedMatrixB w_o;
+    XK_PackedMatrixB w1;
+    XK_PackedMatrixB w2;
+};
 
 // ---------------------------------------------------------------------------
 // NVXK implementation of the Pre-LN encoder block (9 stages)
 // ---------------------------------------------------------------------------
 const VecF& run_transformer_block_nvxk(const Params& p, Buffers& b,
                                        XK_Workspace& ws, int threads,
+                                       WeightsMode weights_mode,
+                                       const PackedWeights& packed,
                                        BlockTiming* timing) {
     const size_t S = p.shape.S, D = p.shape.D, H = p.shape.H,
                  F = p.shape.D_ff, dh = p.d_h;
 
     nvxk::RuntimeConfig rt;
     rt.max_threads = threads;
+
+    // Direct fused-GEMM options (M/K/N are filled in by the callee).
+    XK_WorkloadDesc proj_opts;
+    proj_opts.mode = XK_ExecMode::Auto;
+    proj_opts.max_threads = threads;
 
     if (timing) *timing = BlockTiming();
 
@@ -224,7 +237,7 @@ const VecF& run_transformer_block_nvxk(const Params& p, Buffers& b,
         }
     };
 
-    // Single GEMM entry point used by every stage (shared workspace).
+    // Attention GEMMs (B changes every call: never pre-packable).
     auto gemm = [&](XK_Transpose trans_b, size_t M, size_t N, size_t K,
                     float alpha, const float* A, size_t lda, const float* B,
                     size_t ldb, float beta, float* C, size_t ldc) {
@@ -232,6 +245,31 @@ const VecF& run_transformer_block_nvxk(const Params& p, Buffers& b,
                                 trans_b, M, N, K, alpha, A, lda, B, ldb, beta,
                                 C, ldc, &rt, &ws);
     };
+
+    // Projection GEMMs: fused epilogue, optionally with a pre-packed B.
+    auto proj = [&](const XK_PackedMatrixB& bp, size_t M, size_t N, size_t K,
+                    float alpha, const float* A, size_t lda, const float* B,
+                    size_t ldb, float beta, float* C, size_t ldc,
+                    const XK_EpilogueDesc<float>& epi) {
+        if (weights_mode == WeightsMode::PrePacked) {
+            XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                          M, N, K, alpha, A, lda, beta, C, ldc, epi, bp,
+                          &proj_opts, &ws);
+        } else {
+            XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                          XK_Transpose::NoTrans, M, N, K, alpha, A, lda, B, ldb,
+                          beta, C, ldc, epi, &proj_opts, &ws);
+        }
+    };
+
+    const XK_EpilogueDesc<float> epi_qkv(XK_EpilogueOp::None, p.b_qkv.data(),
+                                         XK_BiasMode::Col, 1.0f);
+    const XK_EpilogueDesc<float> epi_o(XK_EpilogueOp::None, p.b_o.data(),
+                                       XK_BiasMode::Col, 1.0f);
+    const XK_EpilogueDesc<float> epi_ffn1(XK_EpilogueOp::Gelu, p.b1.data(),
+                                          XK_BiasMode::Col, 1.0f);
+    const XK_EpilogueDesc<float> epi_ffn2(XK_EpilogueOp::None, p.b2.data(),
+                                          XK_BiasMode::Col, 1.0f);
 
     // 1) LN1 over rows.
     stage(ST_LN1, [&] {
@@ -242,11 +280,10 @@ const VecF& run_transformer_block_nvxk(const Params& p, Buffers& b,
         });
     });
 
-    // 2) QKV projection + bias + split into head-major Q, K, V.
+    // 2) QKV projection (+ fused bias) + split into head-major Q, K, V.
     stage(ST_QKV, [&] {
-        gemm(XK_Transpose::NoTrans, S, 3 * D, D, 1.0f, b.x_norm.data(), D,
-             p.w_qkv.data(), 3 * D, 0.0f, b.qkv.data(), 3 * D);
-        add_bias_col(b.qkv.data(), p.b_qkv.data(), S, 3 * D);
+        proj(packed.w_qkv, S, 3 * D, D, 1.0f, b.x_norm.data(), D,
+             p.w_qkv.data(), 3 * D, 0.0f, b.qkv.data(), 3 * D, epi_qkv);
         for (size_t h = 0; h < H; ++h) {
             for (size_t s = 0; s < S; ++s) {
                 const size_t src = s * 3 * D + h * dh;
@@ -287,12 +324,11 @@ const VecF& run_transformer_block_nvxk(const Params& p, Buffers& b,
         }
     });
 
-    // 6) Out projection + residual 1 (+ bias).
+    // 6) Out projection + residual 1 (+ fused bias).
     stage(ST_OUTPROJ, [&] {
         std::copy(p.x.begin(), p.x.end(), b.h1.begin());
-        gemm(XK_Transpose::NoTrans, S, D, D, 1.0f, b.ctx.data(), D,
-             p.w_o.data(), D, 1.0f, b.h1.data(), D);
-        add_bias_col(b.h1.data(), p.b_o.data(), S, D);
+        proj(packed.w_o, S, D, D, 1.0f, b.ctx.data(), D, p.w_o.data(), D, 1.0f,
+             b.h1.data(), D, epi_o);
     });
 
     // 7) LN2.
@@ -304,21 +340,17 @@ const VecF& run_transformer_block_nvxk(const Params& p, Buffers& b,
         });
     });
 
-    // 8) FFN up + bias + GELU.
+    // 8) FFN up + fused bias + GELU.
     stage(ST_FFN1, [&] {
-        gemm(XK_Transpose::NoTrans, S, F, D, 1.0f, b.x_norm.data(), D,
-             p.w1.data(), F, 0.0f, b.ffn.data(), F);
-        add_bias_col(b.ffn.data(), p.b1.data(), S, F);
-        nvxk::simd::gelu_approx(b.ffn.data(), b.ffn.data(), S * F,
-                                nvxk::BackendKind::Auto);
+        proj(packed.w1, S, F, D, 1.0f, b.x_norm.data(), D, p.w1.data(), F, 0.0f,
+             b.ffn.data(), F, epi_ffn1);
     });
 
-    // 9) FFN down + residual 2 (+ bias).
+    // 9) FFN down + residual 2 (+ fused bias).
     stage(ST_FFN2, [&] {
         std::copy(b.h1.begin(), b.h1.end(), b.out.begin());
-        gemm(XK_Transpose::NoTrans, S, D, F, 1.0f, b.ffn.data(), F,
-             p.w2.data(), D, 1.0f, b.out.data(), D);
-        add_bias_col(b.out.data(), p.b2.data(), S, D);
+        proj(packed.w2, S, D, F, 1.0f, b.ffn.data(), F, p.w2.data(), D, 1.0f,
+             b.out.data(), D, epi_ffn2);
     });
 
     return b.out;
@@ -522,6 +554,13 @@ double min_of(const std::vector<double>& v) {
 // ---------------------------------------------------------------------------
 // One benchmark configuration
 // ---------------------------------------------------------------------------
+size_t plan_kc_for(size_t M, size_t K, size_t N, int threads) {
+    XK_WorkloadDesc wd(M, K, N, sizeof(float));
+    wd.mode = XK_ExecMode::Manual;
+    wd.manual_threads = threads;
+    return XK_plan_gemm(wd, XK_get_active_profile()).kc;
+}
+
 bool run_config(const Shape& shape, uint32_t seed) {
     const size_t S = shape.S, D = shape.D, D_ff = shape.D_ff;
     const int threads = shape.threads;
@@ -536,84 +575,121 @@ bool run_config(const Shape& shape, uint32_t seed) {
     Buffers buffers(params);
     XK_Workspace workspace(64 * 1024 * 1024);
 
-    // ---- Numerical verification against the scalar reference -------------
+    // Pre-pack the four projection weights ONCE, outside every timed region.
+    // Each pack uses the planner's KC for that projection (the packed operand
+    // fixes the K-block size used by XK_gemm_fused).
+    PackedWeights packed;
+    const Clock::time_point pack_t0 = Clock::now();
+    packed.w_qkv = XK_pack_matrix_b_f32(XK_Transpose::NoTrans, D, 3 * D,
+                                       params.w_qkv.data(), 3 * D,
+                                       plan_kc_for(S, D, 3 * D, threads));
+    packed.w_o = XK_pack_matrix_b_f32(XK_Transpose::NoTrans, D, D,
+                                     params.w_o.data(), D,
+                                     plan_kc_for(S, D, D, threads));
+    packed.w1 = XK_pack_matrix_b_f32(XK_Transpose::NoTrans, D, D_ff,
+                                    params.w1.data(), D_ff,
+                                    plan_kc_for(S, D, D_ff, threads));
+    packed.w2 = XK_pack_matrix_b_f32(XK_Transpose::NoTrans, D_ff, D,
+                                    params.w2.data(), D,
+                                    plan_kc_for(S, D_ff, D, threads));
+    const Clock::time_point pack_t1 = Clock::now();
+    const double pack_ms =
+        std::chrono::duration<double, std::milli>(pack_t1 - pack_t0).count();
+
     const VecD ref = run_transformer_block_scalar_ref(params);
-    run_transformer_block_nvxk(params, buffers, workspace, threads, nullptr);
-    const ErrStats err = compare_output(buffers.out, ref);
-
-    constexpr double kAbsTol = 2e-4;
-    const bool pass = err.finite && err.max_abs <= kAbsTol;
-
-    std::cout << std::left << std::setw(24) << "Verification"
-              << "max_abs_err=" << std::scientific << std::setprecision(3)
-              << err.max_abs << "  max_rel_err=" << err.max_rel
-              << "  finite=" << (err.finite ? "yes" : "NO")
-              << "  tol=" << kAbsTol
-              << "  -> " << (pass ? "[PASS]" : "[FAIL]") << std::defaultfloat
-              << "\n\n";
-
-    // ---- Benchmark: 3 warmups + 10 timed runs ----------------------------
-    constexpr int kWarmups = 3;
-    constexpr int kRuns = 10;
-    for (int i = 0; i < kWarmups; ++i) {
-        run_transformer_block_nvxk(params, buffers, workspace, threads, nullptr);
-    }
-
-    std::vector<BlockTiming> samples(kRuns);
-    std::vector<double> total_ms(kRuns, 0.0);
-    for (int r = 0; r < kRuns; ++r) {
-        run_transformer_block_nvxk(params, buffers, workspace, threads,
-                                   &samples[r]);
-        for (int st = 0; st < ST_COUNT; ++st) total_ms[r] += samples[r].ms[st];
-    }
-
-    std::vector<double> stage_median(ST_COUNT), stage_min(ST_COUNT);
-    for (int st = 0; st < ST_COUNT; ++st) {
-        std::vector<double> vals(kRuns);
-        for (int r = 0; r < kRuns; ++r) vals[r] = samples[r].ms[st];
-        stage_median[st] = median_of(vals);
-        stage_min[st] = min_of(vals);
-    }
-    const double total_median = median_of(total_ms);
-    const double total_min = min_of(total_ms);
 
     // FLOPs as specified: GEMM + attention work only.
     const double flops = 2.0 * static_cast<double>(S) *
                          (4.0 * static_cast<double>(D) * D +
                           2.0 * static_cast<double>(D) * D_ff +
                           2.0 * static_cast<double>(S) * D);
-    const double gflops = (total_median > 0.0) ? flops / total_median * 1e-6 : 0.0;
+    constexpr double kAbsTol = 2e-4;
+    constexpr int kWarmups = 3;
+    constexpr int kRuns = 10;
 
-    std::cout << std::left << std::setw(16) << "Stage" << std::right
-              << std::setw(12) << "Median(ms)" << std::setw(12) << "Min(ms)"
-              << std::setw(10) << "% total" << "\n";
-    std::cout << std::string(50, '-') << "\n";
-    for (int st = 0; st < ST_COUNT; ++st) {
-        const double pct = (total_median > 0.0)
-                               ? 100.0 * stage_median[st] / total_median
-                               : 0.0;
-        std::cout << std::left << std::setw(16) << kStageNames[st] << std::right
+    const WeightsMode modes[2] = {WeightsMode::Unpacked, WeightsMode::PrePacked};
+    double totals[2] = {0.0, 0.0};
+    bool all_pass = true;
+
+    for (int mi = 0; mi < 2; ++mi) {
+        const WeightsMode mode = modes[mi];
+
+        // ---- Numerical verification against the scalar reference ---------
+        run_transformer_block_nvxk(params, buffers, workspace, threads, mode,
+                                   packed, nullptr);
+        const ErrStats err = compare_output(buffers.out, ref);
+        const bool pass = err.finite && err.max_abs <= kAbsTol;
+        all_pass = all_pass && pass;
+
+        // ---- Benchmark: 3 warmups + 10 timed runs -------------------------
+        for (int i = 0; i < kWarmups; ++i) {
+            run_transformer_block_nvxk(params, buffers, workspace, threads,
+                                       mode, packed, nullptr);
+        }
+        std::vector<BlockTiming> samples(kRuns);
+        std::vector<double> total_ms(kRuns, 0.0);
+        for (int r = 0; r < kRuns; ++r) {
+            run_transformer_block_nvxk(params, buffers, workspace, threads,
+                                       mode, packed, &samples[r]);
+            for (int st = 0; st < ST_COUNT; ++st) total_ms[r] += samples[r].ms[st];
+        }
+
+        std::vector<double> stage_median(ST_COUNT), stage_min(ST_COUNT);
+        for (int st = 0; st < ST_COUNT; ++st) {
+            std::vector<double> vals(kRuns);
+            for (int r = 0; r < kRuns; ++r) vals[r] = samples[r].ms[st];
+            stage_median[st] = median_of(vals);
+            stage_min[st] = min_of(vals);
+        }
+        const double total_median = median_of(total_ms);
+        const double total_min = min_of(total_ms);
+        totals[mi] = total_median;
+        const double gflops =
+            (total_median > 0.0) ? flops / total_median * 1e-6 : 0.0;
+
+        std::cout << "\n[" << (mi + 1) << "/2] " << weights_mode_name(mode) << "\n";
+        std::cout << std::left << std::setw(16) << "Stage" << std::right
+                  << std::setw(12) << "Median(ms)" << std::setw(12) << "Min(ms)"
+                  << std::setw(10) << "% total" << "\n";
+        std::cout << std::string(50, '-') << "\n";
+        for (int st = 0; st < ST_COUNT; ++st) {
+            const double pct = (total_median > 0.0)
+                                   ? 100.0 * stage_median[st] / total_median
+                                   : 0.0;
+            std::cout << std::left << std::setw(16) << kStageNames[st] << std::right
+                      << std::fixed << std::setprecision(3) << std::setw(12)
+                      << stage_median[st] << std::setw(12) << stage_min[st]
+                      << std::setprecision(1) << std::setw(9) << pct << "%\n";
+        }
+        std::cout << std::string(50, '-') << "\n";
+        std::cout << std::left << std::setw(16) << "TOTAL (infer_ms)" << std::right
                   << std::fixed << std::setprecision(3) << std::setw(12)
-                  << stage_median[st] << std::setw(12) << stage_min[st]
-                  << std::setprecision(1) << std::setw(9) << pct << "%\n";
+                  << total_median << std::setw(12) << total_min << std::setw(9)
+                  << 100.0 << "%\n";
+
+        std::cout << std::left << std::setw(24) << "Effective GFLOPS"
+                  << std::fixed << std::setprecision(2) << gflops
+                  << "  (FLOPs=" << std::setprecision(3) << flops * 1e-9
+                  << " GFLOP, median total=" << std::setprecision(3)
+                  << total_median << " ms)\n";
+        std::cout << std::left << std::setw(24) << "Accuracy"
+                  << "max_abs_err=" << std::scientific << std::setprecision(3)
+                  << err.max_abs << "  max_rel_err=" << err.max_rel
+                  << "  tol=" << kAbsTol
+                  << "  -> " << (pass ? "[PASS]" : "[FAIL]")
+                  << std::defaultfloat << "\n";
     }
-    std::cout << std::string(50, '-') << "\n";
-    std::cout << std::left << std::setw(16) << "TOTAL" << std::right
-              << std::fixed << std::setprecision(3) << std::setw(12)
-              << total_median << std::setw(12) << total_min << std::setw(9)
-              << 100.0 << "%\n\n";
 
-    std::cout << std::left << std::setw(24) << "Effective GFLOPS"
-              << std::fixed << std::setprecision(2) << gflops
-              << "  (FLOPs=" << std::setprecision(3) << flops * 1e-9
-              << " GFLOP, median total=" << std::setprecision(3)
-              << total_median << " ms)\n";
-    std::cout << std::left << std::setw(24) << "Accuracy"
-              << "max_abs_err=" << std::scientific << std::setprecision(3)
-              << err.max_abs << "  max_rel_err=" << err.max_rel
-              << std::defaultfloat << "\n";
+    std::cout << "\nOne-time packing outside the timed loop: pack_ms="
+              << std::fixed << std::setprecision(3) << pack_ms << " ms (4 weights)\n";
+    const double gain =
+        (totals[0] > 0.0) ? (totals[0] - totals[1]) / totals[0] * 100.0 : 0.0;
+    std::cout << "Pre-packed vs Unpacked infer_ms: " << std::setprecision(3)
+              << totals[0] << " ms -> " << totals[1] << " ms  ("
+              << (gain >= 0 ? "+" : "") << std::setprecision(1) << gain
+              << "%, pack excluded)\n";
 
-    return pass;
+    return all_pass;
 }
 
 }  // namespace

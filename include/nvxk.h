@@ -70,6 +70,53 @@ struct XK_EpilogueDesc {
         : op(op_), bias(bias_), bias_mode(mode_), scale(scale_) {}
 };
 
+// ============================================================================
+// Pre-packed B operand (f32)
+// ============================================================================
+// XK_PackedMatrixB stores B once in the 16-wide slab layout consumed by the
+// AVX2 6x16 BLIS driver, so constant weights (the projections of a transformer
+// block, for example) are packed a single time and reused by every
+// XK_gemm_fused() call instead of being re-packed per call. The object is
+// immutable after packing: concurrent const access (e.g. AxisN threads) is safe.
+class XK_PackedMatrixB {
+public:
+    XK_PackedMatrixB() : k_(0), n_(0), kc_(0), trans_(XK_Transpose::NoTrans), count_(0) {}
+
+    bool empty() const { return count_ == 0; }
+    size_t rows() const { return k_; }        // logical K of B
+    size_t cols() const { return n_; }        // logical N of B
+    size_t k_block() const { return kc_; }    // K-block size used while packing
+    XK_Transpose transpose() const { return trans_; }
+    size_t packed_floats() const { return count_; }
+    // 32-byte aligned read-only view (the AVX2 6x16 microkernel uses aligned
+    // loads for B).
+    const float* data() const {
+        return count_ != 0 ? reinterpret_cast<const float*>(chunks_.data())
+                           : nullptr;
+    }
+
+private:
+    friend XK_PackedMatrixB XK_pack_matrix_b_f32(XK_Transpose, size_t, size_t,
+                                                 const float*, size_t, size_t);
+    // 32-byte aligned storage chunk. C++17 std::allocator honors
+    // over-alignment, so the aligned B loads stay valid across copies.
+    struct alignas(32) Chunk { float v[8]; };
+
+    size_t k_;
+    size_t n_;
+    size_t kc_;
+    XK_Transpose trans_;
+    std::vector<Chunk> chunks_;
+    size_t count_;
+};
+
+// Packs B into the slab layout used by XK_gemm_fused() with a pre-packed B.
+// trans_b describes B as passed to a regular GEMM (NoTrans: K x N with ldb >= N,
+// Trans: N x K with ldb >= K). kc is the K-block size the packed operand will
+// be consumed with; it must be >= 1.
+XK_PackedMatrixB XK_pack_matrix_b_f32(XK_Transpose trans_b, size_t K, size_t N,
+                                      const float* B, size_t ldb, size_t kc);
+
 enum class XK_KernelKind {
     ScalarIkj = 0,
     Avx2Blis6x16 = 1,
@@ -332,6 +379,26 @@ XK_ExecutionPlan XK_gemm_fused(XK_Layout layout,
                                const double* B, size_t ldb,
                                double beta, double* C, size_t ldc,
                                const XK_EpilogueDesc<double>& epilogue,
+                               const XK_WorkloadDesc* opts = nullptr,
+                               XK_Workspace* workspace = nullptr,
+                               const XK_HardwareProfile* profile = nullptr,
+                               int* actual_thread_count = nullptr);
+
+// Fused GEMM with a pre-packed B operand (f32 only):
+//   C = activation((alpha * A * B + beta * C) * scale + bias)
+// B comes from XK_pack_matrix_b_f32(), so the per-call B packing and its
+// cross-thread barriers disappear; the packed operand is read-only and safe to
+// share across AxisN threads. Only XK_Layout::RowMajor is supported (ColMajor
+// would swap the roles of A and B). The K-block size stored in B_packed fixes
+// the KC used by the kernel and overrides opts->manual_kc; MC/NC/threads/axis
+// still come from the planner.
+XK_ExecutionPlan XK_gemm_fused(XK_Layout layout,
+                               XK_Transpose trans_a,
+                               size_t M, size_t N, size_t K,
+                               float alpha, const float* A, size_t lda,
+                               float beta, float* C, size_t ldc,
+                               const XK_EpilogueDesc<float>& epilogue,
+                               const XK_PackedMatrixB& B_packed,
                                const XK_WorkloadDesc* opts = nullptr,
                                XK_Workspace* workspace = nullptr,
                                const XK_HardwareProfile* profile = nullptr,

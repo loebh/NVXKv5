@@ -256,13 +256,37 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
                                 const XK_WorkloadDesc* opts,
                                 XK_Workspace* workspace,
                                 const XK_HardwareProfile* profile,
-                                int* actual_thread_count) {
+                                int* actual_thread_count,
+                                const XK_PackedMatrixB* b_packed = nullptr) {
     if (actual_thread_count != nullptr) *actual_thread_count = 1;
 
     if (epilogue != nullptr &&
         epilogue->bias_mode != XK_BiasMode::None && epilogue->bias == nullptr) {
         throw std::invalid_argument(
             "XK_gemm_fused: null bias pointer with a non-NONE bias mode");
+    }
+    if (b_packed != nullptr) {
+        if constexpr (!std::is_same<T, float>::value) {
+            throw std::invalid_argument(
+                "XK_gemm_fused: XK_PackedMatrixB is f32-only");
+        }
+        if (layout != XK_Layout::RowMajor) {
+            throw std::invalid_argument(
+                "XK_gemm_fused: only XK_Layout::RowMajor is supported with a "
+                "pre-packed B");
+        }
+        if (trans_b != XK_Transpose::NoTrans) {
+            throw std::invalid_argument(
+                "XK_gemm_fused: trans_b must be NoTrans (B is already packed)");
+        }
+        if (b_packed->rows() != K || b_packed->cols() != N) {
+            throw std::invalid_argument(
+                "XK_gemm_fused: B_packed dimensions do not match K and N");
+        }
+        if (K > 0 && N > 0 && (b_packed->empty() || b_packed->k_block() == 0)) {
+            throw std::invalid_argument(
+                "XK_gemm_fused: B_packed is empty or has no K-block");
+        }
     }
     const bool epilogue_active =
         epilogue != nullptr && xk_internal::epilogue_is_active(*epilogue);
@@ -306,7 +330,7 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
     if (a_rows > 0 && a_cols > 0 && lda < a_cols) {
         throw std::invalid_argument("XK_gemm_blas: lda is smaller than required minimum");
     }
-    if (b_rows > 0 && b_cols > 0 && ldb < b_cols) {
+    if (b_packed == nullptr && b_rows > 0 && b_cols > 0 && ldb < b_cols) {
         throw std::invalid_argument("XK_gemm_blas: ldb is smaller than required minimum");
     }
     if (M > 0 && N > 0 && ldc < N) {
@@ -318,6 +342,10 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
     wd.K = K;
     wd.N = N;
     wd.elem_bytes = sizeof(T);
+    if (b_packed != nullptr && K > 0 && N > 0) {
+        // The pre-packed operand fixes the K-block size used by the kernel.
+        wd.manual_kc = b_packed->k_block();
+    }
 
     const XK_HardwareProfile active =
         profile ? *profile : XK_get_active_profile();
@@ -363,21 +391,28 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
         return plan;
     }
 
-    if (A == nullptr || B == nullptr) {
+    if (A == nullptr || (B == nullptr && b_packed == nullptr)) {
         throw std::invalid_argument("XK_gemm_blas: null input matrix A or B");
     }
 
     const size_t a_bytes = checked_strided_span_bytes(a_rows, a_cols, lda, sizeof(T), "XK_gemm_blas(A)");
-    const size_t b_bytes = checked_strided_span_bytes(b_rows, b_cols, ldb, sizeof(T), "XK_gemm_blas(B)");
+    const size_t b_bytes =
+        (b_packed != nullptr)
+            ? xk_detail::checked_element_count(b_packed->packed_floats(), sizeof(float))
+            : checked_strided_span_bytes(b_rows, b_cols, ldb, sizeof(T), "XK_gemm_blas(B)");
+    const void* b_span = (b_packed != nullptr)
+                             ? static_cast<const void*>(b_packed->data())
+                             : static_cast<const void*>(B);
     if (xk_detail::ranges_overlap(C, c_bytes, A, a_bytes) ||
-        xk_detail::ranges_overlap(C, c_bytes, B, b_bytes)) {
+        xk_detail::ranges_overlap(C, c_bytes, b_span, b_bytes)) {
         throw std::invalid_argument("XK_gemm_blas: output matrix C must not alias A or B");
     }
 
     // Zero-overhead fast-path: RowMajor, NoTrans, NoTrans, alpha=1, beta=0, tight ld
     // Reuse already-computed `plan` instead of re-invoking XK_plan_gemm (ARC-01).
-    // A non-trivial epilogue must not take this path (it would silently skip it).
-    if (!epilogue_active &&
+    // A non-trivial epilogue must not take this path (it would silently skip it),
+    // and a pre-packed B has no plain B pointer (it has its own path below).
+    if (b_packed == nullptr && !epilogue_active &&
         !ta && !tb && alpha == one && beta == zero &&
         lda == K && ldb == N && ldc == N) {
         if (sizeof(T) == sizeof(float)) {
@@ -437,6 +472,33 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
             static_cast<float>(alpha), static_cast<float>(beta),
             plan.threads, actual_thread_count);
         return plan;
+    }
+
+    // Pre-packed B: the B scratchpad and its packing barriers are gone, so this
+    // path always uses the 6x16 BLIS driver (fused epilogue hooked at the final
+    // K-block) and lets the driver pick AVX2 or the scalar fallback.
+    if (b_packed != nullptr) {
+        if constexpr (std::is_same<T, float>::value) {
+            const XK_EpilogueDesc<float>* active_epi = epilogue_active ? epilogue : nullptr;
+            const bool use_asm =
+                (plan.kernel == XK_KernelKind::Avx2Blis6x16Asm) ||
+                (eff_wd.prefer_asm_kernel && XK_has_avx2_asm_kernel());
+            plan.kernel = XK_has_avx2_fma()
+                              ? (use_asm ? XK_KernelKind::Avx2Blis6x16Asm
+                                         : XK_KernelKind::Avx2Blis6x16)
+                              : XK_KernelKind::ScalarIkj;
+            plan.kc = b_packed->k_block();
+            XK_EpilogueDesc<float> epi_storage;
+            const XK_EpilogueDesc<float>* epi_f = retype_epilogue(active_epi, epi_storage);
+            xk_internal::gemm_avx2_blis_blas_f32_packed_b(
+                trans_a, M, N, K,
+                static_cast<float>(alpha), reinterpret_cast<const float*>(A), lda,
+                static_cast<float>(beta), reinterpret_cast<float*>(C), ldc,
+                b_packed->data(), b_packed->k_block(),
+                plan.mc, plan.nc, plan.threads, plan.axis, ws,
+                actual_thread_count, use_asm, epi_f);
+            return plan;
+        }
     }
 
     // Enforce workspace budget when general BLAS path uses packed BLIS kernels on Thin-M/Thin-N shapes
@@ -629,6 +691,86 @@ XK_ExecutionPlan XK_gemm_fused(XK_Layout layout,
                                   alpha, A, lda, B, ldb, beta, C, ldc,
                                   &epilogue,
                                   opts, workspace, profile, actual_thread_count);
+}
+
+// ============================================================================
+// Pre-packed B operand (f32)
+// ============================================================================
+XK_PackedMatrixB XK_pack_matrix_b_f32(XK_Transpose trans_b, size_t K, size_t N,
+                                      const float* B, size_t ldb, size_t kc) {
+    if (kc == 0) {
+        throw std::invalid_argument("XK_pack_matrix_b_f32: kc must be >= 1");
+    }
+    const size_t b_rows = (trans_b == XK_Transpose::NoTrans) ? K : N;
+    const size_t b_cols = (trans_b == XK_Transpose::NoTrans) ? N : K;
+    if (b_rows > 0 && b_cols > 0) {
+        if (B == nullptr) {
+            throw std::invalid_argument("XK_pack_matrix_b_f32: null matrix B");
+        }
+        if (ldb < b_cols) {
+            throw std::invalid_argument(
+                "XK_pack_matrix_b_f32: ldb is smaller than the inner dimension");
+        }
+    }
+
+    XK_PackedMatrixB out;
+    out.k_ = K;
+    out.n_ = N;
+    out.kc_ = kc;
+    out.trans_ = trans_b;
+    if (K == 0 || N == 0) return out;
+
+    const size_t n_slabs = (N + 15) / 16;
+    const size_t k_blocks = (K + kc - 1) / kc;
+    const size_t total = xk_detail::checked_element_count(
+        xk_detail::checked_element_count(k_blocks, n_slabs),
+        xk_detail::checked_element_count(kc, static_cast<size_t>(16)));
+    // 32-byte aligned storage (Chunk is alignas(32)): value-initialized so the
+    // unused tail of the last chunk stays zero.
+    out.chunks_.resize((total + 7) / 8);
+    out.count_ = total;
+    float* const base = reinterpret_cast<float*>(out.chunks_.data());
+
+    const size_t rsb = (trans_b == XK_Transpose::NoTrans) ? ldb : 1;
+    const size_t csb = (trans_b == XK_Transpose::NoTrans) ? 1 : ldb;
+    for (size_t pb = 0; pb < k_blocks; ++pb) {
+        const size_t k0 = pb * kc;
+        const size_t kc_act = std::min(kc, K - k0);
+        for (size_t s = 0; s < n_slabs; ++s) {
+            const size_t n0 = s * 16;
+            const size_t nc_act = std::min(static_cast<size_t>(16), N - n0);
+            float* slab = base + (pb * n_slabs + s) * kc * 16;
+            for (size_t k = 0; k < kc_act; ++k) {
+                float* dst = slab + k * 16;
+                const float* src = B + (k0 + k) * rsb + n0 * csb;
+                if (csb == 1) {
+                    for (size_t c = 0; c < nc_act; ++c) dst[c] = src[c];
+                } else {
+                    for (size_t c = 0; c < nc_act; ++c) dst[c] = src[c * csb];
+                }
+                // dst[nc_act..15] stays zero (tail padding).
+            }
+        }
+    }
+    return out;
+}
+
+XK_ExecutionPlan XK_gemm_fused(XK_Layout layout,
+                               XK_Transpose trans_a,
+                               size_t M, size_t N, size_t K,
+                               float alpha, const float* A, size_t lda,
+                               float beta, float* C, size_t ldc,
+                               const XK_EpilogueDesc<float>& epilogue,
+                               const XK_PackedMatrixB& B_packed,
+                               const XK_WorkloadDesc* opts,
+                               XK_Workspace* workspace,
+                               const XK_HardwareProfile* profile,
+                               int* actual_thread_count) {
+    return gemm_blas_impl<float>(layout, trans_a, XK_Transpose::NoTrans,
+                                 M, N, K, alpha, A, lda,
+                                 nullptr, N, beta, C, ldc,
+                                 &epilogue, opts, workspace, profile,
+                                 actual_thread_count, &B_packed);
 }
 
 // ============================================================================

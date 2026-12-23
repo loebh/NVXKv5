@@ -121,6 +121,22 @@ void gemm_avx2_blis_blas_f32(XK_Transpose trans_a, XK_Transpose trans_b,
                              bool use_asm_kernel,
                              const XK_EpilogueDesc<float>* epilogue = nullptr);
 
+// f32 BLIS driver with a caller-owned, pre-packed B operand (see
+// XK_PackedMatrixB). kc_packed is the slab stride stored in B_packed. The
+// AVX2 path never packs B and needs no B scratchpad; without AVX2 the wrapper
+// expands B_packed and falls back to the scalar BLAS kernel.
+void gemm_avx2_blis_blas_f32_packed_b(
+    XK_Transpose trans_a,
+    size_t M, size_t N, size_t K,
+    float alpha, const float* A, size_t lda,
+    float beta, float* C, size_t ldc,
+    const float* B_packed, size_t kc_packed,
+    size_t MC, size_t NC,
+    int thread_count, XK_ParallelAxis axis,
+    XK_Workspace& ws, int* actual_thread_count,
+    bool use_asm_kernel,
+    const XK_EpilogueDesc<float>* epilogue);
+
 void gemm_avx2_blis_blas_f64(XK_Transpose trans_a, XK_Transpose trans_b,
                              size_t M, size_t N, size_t K,
                              double alpha, const double* A, size_t lda,

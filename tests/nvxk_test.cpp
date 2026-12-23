@@ -1217,6 +1217,243 @@ void test_fused_epilogue_single_application(const char* label) {
               << label << "\n";
 }
 
+// Differential test for XK_gemm_fused with a pre-packed B: the packed path
+// must match both the unpacked fused GEMM and a double-precision reference,
+// across epilogue ops, bias modes, beta=0/1, multi-K-block shapes and 1T/4T.
+void test_fused_packed_b() {
+    struct Shape { size_t M, N, K, kc; };
+    const Shape shapes[] = {
+        {37, 53, 600, 64},   // M/N tails + 10 K-blocks
+        {129, 33, 260, 32},  // large M tail + 9 K-blocks
+        {64, 128, 512, 256}  // exact K-block multiples
+    };
+    const XK_EpilogueOp ops[] = {XK_EpilogueOp::None, XK_EpilogueOp::Relu,
+                                 XK_EpilogueOp::Gelu, XK_EpilogueOp::Silu,
+                                 XK_EpilogueOp::Scale};
+    const char* op_names[] = {"NONE", "RELU", "GELU", "SILU", "SCALE"};
+    const XK_BiasMode modes[] = {XK_BiasMode::None, XK_BiasMode::Col,
+                                 XK_BiasMode::Row};
+    const char* mode_names[] = {"nullptr", "COL", "ROW"};
+    const float scales[] = {1.0f, 1.7f};
+    const float betas[] = {0.0f, 1.0f};
+    const int thread_opts[] = {1, 4};
+
+    std::mt19937 rng(20261224u);
+    std::uniform_real_distribution<double> dist(-0.5, 0.5);
+    double worst_packed_vs_unpacked = 0.0;
+    double worst_packed_vs_ref = 0.0;
+
+    for (const Shape& s : shapes) {
+        const size_t M = s.M, N = s.N, K = s.K;
+        std::vector<float> A(M * K), B(K * N), C_init(M * N);
+        for (float& x : A) x = static_cast<float>(dist(rng));
+        for (float& x : B) x = static_cast<float>(dist(rng));
+        for (float& x : C_init) x = static_cast<float>(dist(rng));
+        std::vector<float> bias_col(N), bias_row(M);
+        for (float& x : bias_col) x = static_cast<float>(dist(rng));
+        for (float& x : bias_row) x = static_cast<float>(dist(rng));
+
+        const XK_PackedMatrixB packed =
+            XK_pack_matrix_b_f32(XK_Transpose::NoTrans, K, N, B.data(), N, s.kc);
+        // The AVX2 6x16 microkernel uses aligned B loads.
+        XK_CHECK(reinterpret_cast<uintptr_t>(packed.data()) % 32 == 0);
+        XK_CHECK(packed.rows() == K && packed.cols() == N);
+        XK_CHECK(packed.k_block() == s.kc);
+        XK_CHECK(!packed.empty());
+
+        for (int oi = 0; oi < 5; ++oi) {
+            for (int mi = 0; mi < 3; ++mi) {
+                for (int si = 0; si < 2; ++si) {
+                    for (int bi = 0; bi < 2; ++bi) {
+                        const float* bias = (mi == 0)
+                                                ? nullptr
+                                                : ((mi == 1) ? bias_col.data()
+                                                             : bias_row.data());
+                        const XK_EpilogueDesc<float> epi(ops[oi], bias, modes[mi],
+                                                         scales[si]);
+                        // Independent double-precision reference, computed once.
+                        std::vector<double> ref(M * N);
+                        for (size_t i = 0; i < M; ++i) {
+                            for (size_t j = 0; j < N; ++j) {
+                                double acc = 0.0;
+                                for (size_t k = 0; k < K; ++k) {
+                                    acc += static_cast<double>(A[i * K + k]) *
+                                           static_cast<double>(B[k * N + j]);
+                                }
+                                if (betas[bi] != 0.0f) {
+                                    acc += static_cast<double>(betas[bi]) *
+                                           static_cast<double>(C_init[i * N + j]);
+                                }
+                                acc *= static_cast<double>(scales[si]);
+                                if (mi == 1) acc += static_cast<double>(bias_col[j]);
+                                else if (mi == 2) acc += static_cast<double>(bias_row[i]);
+                                ref[i * N + j] = ref_activate_f64(acc, ops[oi]);
+                            }
+                        }
+
+                        for (int threads : thread_opts) {
+                            XK_WorkloadDesc wd(M, K, N, sizeof(float));
+                            wd.mode = XK_ExecMode::Manual;
+                            wd.manual_threads = threads;
+                            wd.manual_kc = s.kc;
+
+                            std::vector<float> C_unf = C_init;
+                            XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                                          XK_Transpose::NoTrans, M, N, K, 1.0f,
+                                          A.data(), K, B.data(), N, betas[bi],
+                                          C_unf.data(), N, epi, &wd);
+
+                            std::vector<float> C_pak = C_init;
+                            int used = 0;
+                            XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                                          M, N, K, 1.0f, A.data(), K, betas[bi],
+                                          C_pak.data(), N, epi, packed, &wd, nullptr,
+                                          nullptr, &used);
+                            XK_CHECK(used >= 1);
+
+                            for (size_t idx = 0; idx < M * N; ++idx) {
+                                const double d_ref = std::fabs(
+                                    static_cast<double>(C_pak[idx]) - ref[idx]);
+                                const double d_unf = std::fabs(
+                                    static_cast<double>(C_pak[idx]) -
+                                    static_cast<double>(C_unf[idx]));
+                                worst_packed_vs_ref = std::max(worst_packed_vs_ref, d_ref);
+                                worst_packed_vs_unpacked =
+                                    std::max(worst_packed_vs_unpacked, d_unf);
+                                if (d_ref > 2e-3 || d_unf > 1e-5) {
+                                    std::cerr << "[FAIL] fused packed-B M=" << M
+                                              << " N=" << N << " K=" << K
+                                              << " threads=" << threads
+                                              << " op=" << op_names[oi]
+                                              << " bias=" << mode_names[mi]
+                                              << " scale=" << scales[si]
+                                              << " beta=" << betas[bi]
+                                              << " vs_ref=" << d_ref
+                                              << " vs_unpacked=" << d_unf << "\n";
+                                    std::exit(EXIT_FAILURE);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Packing a column-major (N x K) B must produce identical packed data.
+        std::vector<float> Bt(N * K);
+        for (size_t k = 0; k < K; ++k) {
+            for (size_t j = 0; j < N; ++j) Bt[j * K + k] = B[k * N + j];
+        }
+        const XK_PackedMatrixB packed_t =
+            XK_pack_matrix_b_f32(XK_Transpose::Trans, K, N, Bt.data(), K, s.kc);
+        XK_CHECK(packed_t.rows() == K && packed_t.cols() == N);
+        XK_CHECK(packed_t.k_block() == s.kc);
+        XK_CHECK(packed_t.packed_floats() == packed.packed_floats());
+        XK_CHECK(std::equal(packed.data(), packed.data() + packed.packed_floats(),
+                            packed_t.data()));
+    }
+
+    // TransA + general alpha/beta on the packed operand (A stored as K x M).
+    {
+        const size_t M = 23, N = 71, K = 130, kc = 32;
+        std::vector<float> A(M * K), B(K * N), At(K * M), C_init(M * N);
+        for (size_t i = 0; i < A.size(); ++i) A[i] = static_cast<float>(static_cast<int>(i % 9) - 4) * 0.25f;
+        for (size_t i = 0; i < B.size(); ++i) B[i] = static_cast<float>(static_cast<int>(i % 7) - 3) * 0.5f;
+        for (size_t i = 0; i < C_init.size(); ++i) C_init[i] = static_cast<float>(static_cast<int>(i % 5) - 2) * 0.125f;
+        for (size_t i = 0; i < M; ++i) {
+            for (size_t k = 0; k < K; ++k) At[k * M + i] = A[i * K + k];
+        }
+        const float alpha = 0.75f, beta = 0.5f;
+        std::vector<float> bias(N);
+        for (size_t j = 0; j < N; ++j) bias[j] = static_cast<float>(static_cast<int>(j % 3) - 1) * 0.25f;
+        const XK_EpilogueDesc<float> epi(XK_EpilogueOp::Silu, bias.data(),
+                                         XK_BiasMode::Col, 1.3f);
+        const XK_PackedMatrixB packed =
+            XK_pack_matrix_b_f32(XK_Transpose::NoTrans, K, N, B.data(), N, kc);
+        std::vector<float> C = C_init;
+        XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::Trans, M, N, K,
+                      alpha, At.data(), M, beta, C.data(), N, epi, packed);
+        for (size_t i = 0; i < M; ++i) {
+            for (size_t j = 0; j < N; ++j) {
+                double acc = 0.0;
+                for (size_t k = 0; k < K; ++k) {
+                    acc += static_cast<double>(A[i * K + k]) * B[k * N + j];
+                }
+                acc = alpha * acc + beta * C_init[i * N + j];
+                acc = acc * 1.3 + bias[j];
+                const double expect = ref_activate_f64(acc, XK_EpilogueOp::Silu);
+                const double tol = 2e-3 + (1e-4 + 1e-6 * K) * std::max(1.0, std::fabs(expect));
+                XK_CHECK(std::isfinite(C[i * N + j]));
+                XK_CHECK(std::fabs(static_cast<double>(C[i * N + j]) - expect) <= tol);
+            }
+        }
+    }
+
+    std::cout << "[OK] fused packed-B differential f32 (worst vs unpacked="
+              << worst_packed_vs_unpacked << ", worst vs scalar ref="
+              << worst_packed_vs_ref << ")\n";
+}
+
+void test_fused_packed_b_validation() {
+    const size_t M = 16, K = 64, N = 32;
+    std::vector<float> A(M * K, 0.1f), B(K * N, 0.2f), C(M * N, 0.0f);
+    const XK_EpilogueDesc<float> epi;
+    XK_WorkloadDesc wd(M, K, N, sizeof(float));
+    wd.mode = XK_ExecMode::Manual;
+    wd.manual_threads = 1;
+
+    XK_EXPECT_THROW(XK_pack_matrix_b_f32(XK_Transpose::NoTrans, K, N, nullptr, N, 32),
+                    std::invalid_argument);
+    XK_EXPECT_THROW(XK_pack_matrix_b_f32(XK_Transpose::NoTrans, K, N, B.data(), N, 0),
+                    std::invalid_argument);
+    XK_EXPECT_THROW(XK_pack_matrix_b_f32(XK_Transpose::NoTrans, K, N, B.data(), N / 2, 32),
+                    std::invalid_argument);
+
+    const XK_PackedMatrixB packed =
+        XK_pack_matrix_b_f32(XK_Transpose::NoTrans, K, N, B.data(), N, 32);
+    XK_CHECK(!packed.empty() && packed.rows() == K && packed.cols() == N);
+
+    // Matching dimensions must succeed.
+    XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans, M, N, K,
+                  1.0f, A.data(), K, 0.0f, C.data(), N, epi, packed, &wd);
+
+    // K mismatch.
+    std::vector<float> A_big(M * (K + 16)), C_big(M * N);
+    XK_EXPECT_THROW(XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                                 M, N, K + 16, 1.0f, A_big.data(), K + 16,
+                                 0.0f, C_big.data(), N, epi, packed, &wd),
+                    std::invalid_argument);
+
+    // N mismatch.
+    std::vector<float> C_wide(M * (N + 16));
+    XK_EXPECT_THROW(XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                                 M, N + 16, K, 1.0f, A.data(), K,
+                                 0.0f, C_wide.data(), N + 16, epi, packed, &wd),
+                    std::invalid_argument);
+
+    // Empty packed operand.
+    XK_EXPECT_THROW(XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                                 M, N, K, 1.0f, A.data(), K, 0.0f, C.data(), N,
+                                 epi, XK_PackedMatrixB(), &wd),
+                    std::invalid_argument);
+
+    // ColMajor is not supported for a pre-packed B.
+    XK_EXPECT_THROW(XK_gemm_fused(XK_Layout::ColMajor, XK_Transpose::NoTrans,
+                                 M, N, K, 1.0f, A.data(), K, 0.0f, C.data(), N,
+                                 epi, packed, &wd),
+                    std::invalid_argument);
+
+    // Null bias with a non-NONE bias mode.
+    const XK_EpilogueDesc<float> bad_epi(XK_EpilogueOp::Relu, nullptr,
+                                         XK_BiasMode::Col, 1.0f);
+    XK_EXPECT_THROW(XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                                 M, N, K, 1.0f, A.data(), K, 0.0f, C.data(), N,
+                                 bad_epi, packed, &wd),
+                    std::invalid_argument);
+
+    std::cout << "[OK] fused packed-B validation (dim mismatch, empty, ColMajor, bias)\n";
+}
+
 void test_fused_c_abi() {
     const size_t M = 19, K = 23, N = 29;
     std::vector<float> A(M * K), B(K * N), C(M * N, 0.0f), bias(N);
@@ -1586,6 +1823,8 @@ int main() {
     test_fused_epilogue_colmajor<double>("f64", 1e-10);
     test_fused_epilogue_single_application<float>("f32");
     test_fused_epilogue_single_application<double>("f64");
+    test_fused_packed_b();
+    test_fused_packed_b_validation();
     test_fused_c_abi();
     bench_fused_vs_unfused();
 

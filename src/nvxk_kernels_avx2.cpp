@@ -1,6 +1,7 @@
 #include "nvxk_internal.h"
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 #if defined(_OPENMP)
 #include <omp.h>
@@ -2446,6 +2447,230 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f32_impl(
     }
 }
 
+// ============================================================================
+// BLIS f32 driver with a caller-owned, pre-packed B operand
+// ============================================================================
+// B_packed layout (see XK_pack_matrix_b_f32):
+//   [k_block][n_slab][kc_packed][16]
+// Each slab is kc_packed rows of 16 floats; the final K-block only uses
+// (K - k_block * kc_packed) rows but keeps the same slab stride. B is
+// read-only here, so the driver needs no B scratchpad and no barriers, and
+// the fused epilogue still runs exactly once, after the final K-block.
+template <bool FUSED>
+static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f32_packed_b_impl(
+    XK_Transpose trans_a,
+    size_t M, size_t N, size_t K,
+    float alpha, const float* A, size_t lda,
+    float beta, float* C, size_t ldc,
+    const float* B_packed, size_t kc_packed,
+    size_t MC, size_t NC,
+    int thread_count, XK_ParallelAxis axis,
+    XK_Workspace& ws, int* actual_thread_count,
+    bool use_asm_kernel,
+    const XK_EpilogueDesc<float>* epi) {
+    const size_t rsa = (trans_a == XK_Transpose::NoTrans) ? lda : 1;
+    const size_t csa = (trans_a == XK_Transpose::NoTrans) ? 1 : lda;
+
+    if (thread_count < 1) thread_count = 1;
+    if (kc_packed == 0) return;  // defensive; the API validates this
+
+    // Global 16-column slab indexing requires NC to be a multiple of 16.
+    if (NC < 16) NC = 16;
+    NC = (NC / 16) * 16;
+
+    const size_t num_m_panels = (M / 6) + ((M % 6) != 0 ? 1 : 0);
+    const size_t num_n_slabs = (N / 16) + ((N % 16) != 0 ? 1 : 0);
+    if (axis == XK_ParallelAxis::Auto || axis == XK_ParallelAxis::None) {
+        axis = (num_m_panels < static_cast<size_t>(thread_count) &&
+                num_n_slabs > num_m_panels)
+                   ? XK_ParallelAxis::AxisN
+                   : XK_ParallelAxis::AxisM;
+    }
+    const size_t max_units =
+        (axis == XK_ParallelAxis::AxisN) ? num_n_slabs : num_m_panels;
+    if (max_units <= 1) thread_count = 1;
+    else if (static_cast<size_t>(thread_count) > max_units) {
+        thread_count = static_cast<int>(max_units);
+    }
+
+    // Pre-scale C by beta once when beta != 0 and beta != 1 (NaN-safe when beta == 0)
+    if (beta != 0.0f && beta != 1.0f) {
+        const __m256 vb = _mm256_set1_ps(beta);
+#if defined(_OPENMP)
+        #pragma omp parallel for schedule(static) num_threads(thread_count) if(thread_count > 1 && M >= 32)
+        for (std::ptrdiff_t i_s = 0; i_s < static_cast<std::ptrdiff_t>(M); ++i_s) {
+            float* row = C + static_cast<size_t>(i_s) * ldc;
+            size_t j = 0;
+            for (; j + 7 < N; j += 8) _mm256_storeu_ps(row + j, _mm256_mul_ps(_mm256_loadu_ps(row + j), vb));
+            for (; j < N; ++j) row[j] *= beta;
+        }
+#else
+        for (size_t i = 0; i < M; ++i) {
+            float* row = C + i * ldc;
+            size_t j = 0;
+            for (; j + 7 < N; j += 8) _mm256_storeu_ps(row + j, _mm256_mul_ps(_mm256_loadu_ps(row + j), vb));
+            for (; j < N; ++j) row[j] *= beta;
+        }
+#endif
+    }
+
+    const size_t mc_cap = xk_detail::checked_round_up(std::min(M, MC), 6);
+    const size_t kc_cap = std::min(K, kc_packed);
+    const size_t a_need = xk_detail::checked_element_count(mc_cap, kc_cap);
+    ws.prepare_f32(0, a_need, thread_count);
+
+    const size_t slab_elems = xk_detail::checked_element_count(kc_packed, 16);
+    const size_t k_block_elems =
+        xk_detail::checked_element_count(num_n_slabs, slab_elems);
+
+#if defined(_OPENMP)
+    if (thread_count > 1) {
+        if (axis == XK_ParallelAxis::AxisN) {
+            #pragma omp parallel num_threads(thread_count)
+            {
+                const int tid = omp_get_thread_num();
+                const int nth = omp_get_num_threads();
+                #pragma omp single nowait
+                {
+                    if (actual_thread_count != nullptr) *actual_thread_count = nth;
+                }
+                float* a_packed_ptr = ws.a_packed_for_thread(tid);
+
+                for (size_t jc = 0; jc < N; jc += NC) {
+                    const size_t nc = std::min(NC, N - jc);
+                    const size_t num_jr = (nc / 16) + ((nc % 16) != 0 ? 1 : 0);
+                    const size_t j_start =
+                        (num_jr * static_cast<size_t>(tid)) / static_cast<size_t>(nth);
+                    const size_t j_end =
+                        (num_jr * static_cast<size_t>(tid + 1)) / static_cast<size_t>(nth);
+
+                    if (j_start < j_end) {
+                        for (size_t pc = 0; pc < K; pc += kc_packed) {
+                            const size_t kc = std::min(kc_packed, K - pc);
+                            const size_t pb = pc / kc_packed;
+                            const bool init_c = (pc == 0 && beta == 0.0f);
+                            const bool last_k = (pc + kc >= K);
+                            const float* b_block = B_packed + pb * k_block_elems;
+
+                            for (size_t ic = 0; ic < M; ic += MC) {
+                                const size_t mc = std::min(MC, M - ic);
+                                for (size_t ir = 0; ir < mc; ir += 6) {
+                                    const size_t mr = std::min(static_cast<size_t>(6), mc - ir);
+                                    pack_a_panel_6_strided_f32(
+                                        mr, kc, A + (ic + ir) * rsa + pc * csa,
+                                        rsa, csa, alpha, a_packed_ptr + ir * kc);
+                                }
+                                for (size_t jr_idx = j_start; jr_idx < j_end; ++jr_idx) {
+                                    const size_t jr = jr_idx * 16;
+                                    const size_t nr = std::min(static_cast<size_t>(16), nc - jr);
+                                    const float* b_slab =
+                                        b_block + ((jc + jr) / 16) * slab_elems;
+                                    for (size_t ir = 0; ir < mc; ir += 6) {
+                                        const size_t mr = std::min(static_cast<size_t>(6), mc - ir);
+                                        dispatch_micro_6x16_f32_epi<FUSED>(
+                                            kc, init_c, a_packed_ptr + ir * kc, b_slab,
+                                            &C[(ic + ir) * ldc + (jc + jr)], ldc,
+                                            mr, nr, use_asm_kernel, epi,
+                                            ic + ir, jc + jr, last_k);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // No barrier: B_packed is read-only and A scratch is per-thread.
+                }
+            }
+            return;
+        }
+
+        #pragma omp parallel num_threads(thread_count)
+        {
+            const int tid = omp_get_thread_num();
+            const int nth = omp_get_num_threads();
+            #pragma omp single nowait
+            {
+                if (actual_thread_count != nullptr) *actual_thread_count = nth;
+            }
+            const size_t p_start =
+                (num_m_panels * static_cast<size_t>(tid)) / static_cast<size_t>(nth);
+            const size_t p_end =
+                (num_m_panels * static_cast<size_t>(tid + 1)) / static_cast<size_t>(nth);
+            const size_t m_start = p_start * 6;
+            const size_t m_end = std::min(M, p_end * 6);
+            float* a_packed_ptr = ws.a_packed_for_thread(tid);
+
+            for (size_t jc = 0; jc < N; jc += NC) {
+                const size_t nc = std::min(NC, N - jc);
+                for (size_t pc = 0; pc < K; pc += kc_packed) {
+                    const size_t kc = std::min(kc_packed, K - pc);
+                    const size_t pb = pc / kc_packed;
+                    const bool init_c = (pc == 0 && beta == 0.0f);
+                    const bool last_k = (pc + kc >= K);
+                    const float* b_block = B_packed + pb * k_block_elems;
+
+                    for (size_t ic = m_start; ic < m_end; ic += MC) {
+                        const size_t mc = std::min(MC, m_end - ic);
+                        for (size_t ir = 0; ir < mc; ir += 6) {
+                            const size_t mr = std::min(static_cast<size_t>(6), mc - ir);
+                            pack_a_panel_6_strided_f32(
+                                mr, kc, A + (ic + ir) * rsa + pc * csa,
+                                rsa, csa, alpha, a_packed_ptr + ir * kc);
+                        }
+                        for (size_t jr = 0; jr < nc; jr += 16) {
+                            const size_t nr = std::min(static_cast<size_t>(16), nc - jr);
+                            const float* b_slab =
+                                b_block + ((jc + jr) / 16) * slab_elems;
+                            for (size_t ir = 0; ir < mc; ir += 6) {
+                                const size_t mr = std::min(static_cast<size_t>(6), mc - ir);
+                                dispatch_micro_6x16_f32_epi<FUSED>(
+                                    kc, init_c, a_packed_ptr + ir * kc, b_slab,
+                                    &C[(ic + ir) * ldc + (jc + jr)], ldc,
+                                    mr, nr, use_asm_kernel, epi,
+                                    ic + ir, jc + jr, last_k);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+#endif
+    if (actual_thread_count != nullptr) *actual_thread_count = 1;
+    float* a_packed_ptr = ws.a_packed_for_thread(0);
+    for (size_t jc = 0; jc < N; jc += NC) {
+        const size_t nc = std::min(NC, N - jc);
+        for (size_t pc = 0; pc < K; pc += kc_packed) {
+            const size_t kc = std::min(kc_packed, K - pc);
+            const size_t pb = pc / kc_packed;
+            const bool init_c = (pc == 0 && beta == 0.0f);
+            const bool last_k = (pc + kc >= K);
+            const float* b_block = B_packed + pb * k_block_elems;
+            for (size_t ic = 0; ic < M; ic += MC) {
+                const size_t mc = std::min(MC, M - ic);
+                for (size_t ir = 0; ir < mc; ir += 6) {
+                    const size_t mr = std::min(static_cast<size_t>(6), mc - ir);
+                    pack_a_panel_6_strided_f32(
+                        mr, kc, A + (ic + ir) * rsa + pc * csa,
+                        rsa, csa, alpha, a_packed_ptr + ir * kc);
+                }
+                for (size_t jr = 0; jr < nc; jr += 16) {
+                    const size_t nr = std::min(static_cast<size_t>(16), nc - jr);
+                    const float* b_slab = b_block + ((jc + jr) / 16) * slab_elems;
+                    for (size_t ir = 0; ir < mc; ir += 6) {
+                        const size_t mr = std::min(static_cast<size_t>(6), mc - ir);
+                        dispatch_micro_6x16_f32_epi<FUSED>(
+                            kc, init_c, a_packed_ptr + ir * kc, b_slab,
+                            &C[(ic + ir) * ldc + (jc + jr)], ldc,
+                            mr, nr, use_asm_kernel, epi,
+                            ic + ir, jc + jr, last_k);
+                    }
+                }
+            }
+        }
+    }
+}
+
 static XK_TARGET_AVX2_FMA void pack_a_panel_6_strided_f64(
     size_t mr, size_t kc, const double* XK_RESTRICT A,
     size_t rsa, size_t csa, double alpha, double* XK_RESTRICT A_packed) {
@@ -2738,6 +2963,56 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f64_impl(
 }
 
 #endif  // XK_ENABLE_X86_AVX2_DISPATCH
+
+// Expand a packed B into a plain RowMajor K x N buffer (portable fallback).
+static void unpack_packed_b_f32(const float* B_packed, size_t K, size_t N,
+                                size_t kc_packed, float* B_out) {
+    const size_t n_slabs = (N / 16) + ((N % 16) != 0 ? 1 : 0);
+    for (size_t k = 0; k < K; ++k) {
+        const size_t pb = k / kc_packed;
+        const size_t kr = k % kc_packed;
+        float* dst = B_out + k * N;
+        for (size_t j = 0; j < N; ++j) {
+            dst[j] = B_packed[((pb * n_slabs + j / 16) * kc_packed + kr) * 16 + (j % 16)];
+        }
+    }
+}
+
+void gemm_avx2_blis_blas_f32_packed_b(
+    XK_Transpose trans_a,
+    size_t M, size_t N, size_t K,
+    float alpha, const float* A, size_t lda,
+    float beta, float* C, size_t ldc,
+    const float* B_packed, size_t kc_packed,
+    size_t MC, size_t NC,
+    int thread_count, XK_ParallelAxis axis,
+    XK_Workspace& ws, int* actual_thread_count,
+    bool use_asm_kernel,
+    const XK_EpilogueDesc<float>* epilogue) {
+#if XK_ENABLE_X86_AVX2_DISPATCH
+    if (XK_has_avx2_fma()) {
+        if (epilogue != nullptr) {
+            gemm_avx2_blis_blas_f32_packed_b_impl<true>(
+                trans_a, M, N, K, alpha, A, lda, beta, C, ldc,
+                B_packed, kc_packed, MC, NC, thread_count, axis, ws,
+                actual_thread_count, use_asm_kernel, epilogue);
+        } else {
+            gemm_avx2_blis_blas_f32_packed_b_impl<false>(
+                trans_a, M, N, K, alpha, A, lda, beta, C, ldc,
+                B_packed, kc_packed, MC, NC, thread_count, axis, ws,
+                actual_thread_count, use_asm_kernel, nullptr);
+        }
+        return;
+    }
+#endif
+    (void)MC; (void)NC; (void)axis; (void)ws; (void)use_asm_kernel;
+    // Portable fallback: expand B once and reuse the scalar BLAS kernel.
+    std::vector<float> B_unpacked(xk_detail::checked_element_count(K, N));
+    unpack_packed_b_f32(B_packed, K, N, kc_packed, B_unpacked.data());
+    scalar_gemm_blas_f32(trans_a, XK_Transpose::NoTrans, M, N, K, alpha, A, lda,
+                         B_unpacked.data(), N, beta, C, ldc, thread_count,
+                         actual_thread_count, epilogue);
+}
 
 // ============================================================================
 // Internal Dispatch Wrappers
