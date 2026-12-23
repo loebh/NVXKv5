@@ -170,8 +170,17 @@ double predict_time_us(size_t M, size_t K, size_t N,
                     static_cast<double>(extra_smt) * profile.smt_efficiency;
     }
 
-    const double bw_scale =
+    double bw_scale =
         (threads <= 1) ? 1.0 : std::min(2.4, 1.0 + 0.70 * (eff_cores - 1.0));
+    // M == 1 GEMV streams B once. When B fits in L3 the single thread already
+    // runs at cache bandwidth, so extra threads buy almost nothing while still
+    // paying the OpenMP fork/join cost (tau_sync). Only a DRAM-bound B scales.
+    if (is_thin_m && M == 1 && threads > 1 &&
+        static_cast<double>(K) * static_cast<double>(N) *
+                static_cast<double>(elem_bytes) <=
+            static_cast<double>(profile.hw.l3_bytes)) {
+        bw_scale = 1.0 + 0.10 * (eff_cores - 1.0);
+    }
     const double eff_bw = mem_bw_1t * bw_scale;
 
     const size_t nr = (elem_bytes == sizeof(double)) ? 8 : 16;
@@ -479,7 +488,15 @@ XK_ExecutionPlan XK_plan_gemm(const XK_WorkloadDesc& workload,
             << ") balances the last wave; duplicated A packing is cheap";
     }
     if (best_t == 1 && max_threads > 1 && workload.mode == XK_ExecMode::Auto) {
-        oss << " | stayed 1T (OMP/coherency overhead dominates)";
+        if (is_thin_stream && M == 1 &&
+            static_cast<double>(K) * static_cast<double>(N) *
+                    static_cast<double>(eb) <=
+                static_cast<double>(profile.hw.l3_bytes)) {
+            oss << " | stayed 1T (M=1 GEMV: B fits L3, MT bandwidth gain "
+                   "capped, cannot beat tau_sync)";
+        } else {
+            oss << " | stayed 1T (OMP/coherency overhead dominates)";
+        }
     }
     plan.explanation.reason = oss.str();
 

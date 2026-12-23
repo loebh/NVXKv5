@@ -443,6 +443,46 @@ void test_gemv_row1_register_kernel() {
     }
 }
 
+void test_planner_gemv_mt_threshold() {
+#if defined(_OPENMP)
+    if (omp_get_max_threads() < 2) return;
+    // i7-7700-like profile with calibrated 1T peak, DRAM bandwidth and the
+    // measured OpenMP sync costs (fork ~42 us, barrier ~47 us -> tau ~90 us).
+    XK_HardwareProfile i7;
+    i7.hw.vendor = "GenuineIntel";
+    i7.hw.brand = "Intel(R) Core(TM) i7-7700 CPU @ 3.60GHz";
+    i7.hw.physical_cores = 4;
+    i7.hw.logical_threads = 8;
+    i7.hw.l1d_bytes = 32 * 1024;
+    i7.hw.l2_bytes = 256 * 1024;
+    i7.hw.l3_bytes = 8 * 1024 * 1024;
+    i7.hw.has_avx2 = true;
+    i7.hw.has_fma = true;
+    i7.calibrated = true;
+    i7.peak_gflops_1t = 110.0;
+    i7.mem_bandwidth_gbs = 18.0;
+    i7.omp_fork_overhead_us = 42.0;
+    i7.omp_barrier_overhead_us = 47.0;
+    i7.smt_efficiency = 0.10;
+
+    auto plan = [&](size_t M, size_t K, size_t N) {
+        XK_WorkloadDesc wd(M, K, N);
+        wd.mode = XK_ExecMode::Auto;
+        wd.max_threads = 4;
+        return XK_plan_gemm(wd, i7);
+    };
+
+    // B = 512*2048*4 = 4 MiB fits L3: MT would only pay tau_sync.
+    const XK_ExecutionPlan p_small = plan(1, 512, 2048);
+    XK_CHECK(p_small.threads == 1);
+    XK_CHECK(p_small.explanation.reason.find("fits L3") != std::string::npos);
+
+    // B = 9 MiB (768*3072*4) and 9 MiB (3072*768*4) exceed L3: MT wins.
+    XK_CHECK(plan(1, 768, 3072).threads > 1);
+    XK_CHECK(plan(1, 3072, 768).threads > 1);
+#endif
+}
+
 void test_planner_small_m_wide_n_axis() {
 #if defined(_OPENMP)
     if (omp_get_max_threads() < 2) return;  // planner caps threads to the OMP limit
@@ -1685,6 +1725,7 @@ int main() {
     test_thin_m_streaming_and_n_axis();
     test_gemv_row1_register_kernel();
     test_iqr_filtered_median();
+    test_planner_gemv_mt_threshold();
     test_planner_small_m_wide_n_axis();
     test_differential_randomized_shapes();
     test_graceful_memory_budget_clamping();
