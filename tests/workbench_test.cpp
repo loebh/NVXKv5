@@ -210,6 +210,31 @@ int main() {
         WB_CHECK(imported.find("\"imported\":1") != std::string::npos);
     }
 
+    // Filesystem errors must never crash or throw out of the request handler
+    {
+        WorkbenchHttpServer broken(engine, "definitely_missing_ui_dir_12345",
+                                   "definitely_missing_results_dir_12345");
+        int c = 0;
+        std::string t;
+        std::string r = broken.handle_api_request("GET", "/", "", c, t);
+        WB_CHECK(c == 404 && !r.empty());
+        r = broken.handle_api_request("GET", "/api/results/files", "", c, t);
+        WB_CHECK(c == 200 && r.find("\"files\":[]") != std::string::npos);
+        r = broken.handle_api_request("POST", "/api/benchmark/import_csv",
+                                      "{\"file\":\"missing.csv\"}", c, t);
+        WB_CHECK(c == 200 && r.find("\"imported\":0") != std::string::npos);
+
+        const std::string not_a_dir = "nvxk_not_a_dir_results.tmp";
+        {
+            std::ofstream out(not_a_dir);
+            out << "x";
+        }
+        WorkbenchHttpServer file_root(engine, "ui/web", not_a_dir);
+        r = file_root.handle_api_request("GET", "/api/results/files", "", c, t);
+        WB_CHECK(c == 200 && r.find("\"files\":[]") != std::string::npos);
+        std::remove(not_a_dir.c_str());
+    }
+
     // 9. Generalized BLAS GEMM + /api/logs + /api/logs/clear
     const std::string blas_req =
         "{\"precision\":\"f32\",\"layout\":\"col\",\"trans_a\":\"N\",\"trans_b\":\"T\","

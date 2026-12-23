@@ -34,20 +34,26 @@ std::filesystem::path executable_directory() {
         return std::filesystem::path(path).parent_path();
     }
 #endif
-    return std::filesystem::current_path();
+    std::error_code ec;
+    const std::filesystem::path cwd = std::filesystem::current_path(ec);
+    return ec ? std::filesystem::path(".") : cwd;
 }
 
 std::string resolve_default_directory(const std::string& default_relative,
                                       const std::string& configured) {
     if (configured != default_relative) return configured;
-    const std::filesystem::path cwd_candidate =
-        std::filesystem::current_path() / default_relative;
-    if (std::filesystem::exists(cwd_candidate)) {
-        return cwd_candidate.string();
+    std::error_code ec;
+    const std::filesystem::path cwd = std::filesystem::current_path(ec);
+    if (!ec) {
+        const std::filesystem::path cwd_candidate = cwd / default_relative;
+        if (std::filesystem::exists(cwd_candidate, ec) && !ec) {
+            return cwd_candidate.string();
+        }
     }
     const std::filesystem::path exe_candidate =
         executable_directory() / default_relative;
-    if (std::filesystem::exists(exe_candidate)) {
+    ec.clear();
+    if (std::filesystem::exists(exe_candidate, ec) && !ec) {
         return exe_candidate.string();
     }
     return configured;

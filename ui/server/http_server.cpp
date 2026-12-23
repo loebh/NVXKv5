@@ -41,6 +41,13 @@ namespace {
 constexpr size_t kMaxBudgetKiB = 16ULL * 1024ULL * 1024ULL;  // 16 GiB cap against size_t overflow
 constexpr size_t kMaxBudgetMiB = 16ULL * 1024ULL;            // 16 GiB cap
 
+struct ClientSocketGuard {
+    intptr_t sock;
+    ~ClientSocketGuard() {
+        if (sock >= 0) CLOSE_SOCK(sock);
+    }
+};
+
 inline size_t clamp_budget_kb_to_bytes(double kb) {
     if (kb <= 0.0) return 0;
     const double clamped = std::min(kb, static_cast<double>(kMaxBudgetKiB));
@@ -958,11 +965,18 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     if (method == "GET" && path == "/api/results/files") {
         std::vector<std::string> files;
         std::error_code ec;
-        if (std::filesystem::exists(results_dir_, ec) && std::filesystem::is_directory(results_dir_, ec)) {
-            for (const auto& entry : std::filesystem::directory_iterator(results_dir_, ec)) {
-                if (entry.is_regular_file(ec) && entry.path().extension() == ".csv") {
-                    files.push_back(entry.path().filename().string());
+        const std::filesystem::path results_root =
+            std::filesystem::weakly_canonical(std::filesystem::path(results_dir_), ec);
+        if (!ec && std::filesystem::is_directory(results_root, ec)) {
+            std::filesystem::directory_iterator it(results_root, ec);
+            const std::filesystem::directory_iterator end;
+            while (!ec && it != end) {
+                std::error_code entry_ec;
+                const bool is_file = it->is_regular_file(entry_ec);
+                if (!entry_ec && is_file && it->path().extension() == ".csv") {
+                    files.push_back(it->path().filename().string());
                 }
+                it.increment(ec);
             }
         }
         std::sort(files.begin(), files.end());
@@ -1284,7 +1298,14 @@ void WorkbenchHttpServer::client_worker_loop() {
             client_queue_.pop();
         }
         if (cs >= 0) {
-            serve_client(cs);
+            try {
+                serve_client(cs);
+            } catch (const std::exception& e) {
+                std::cerr << "[nvxk_workbench] worker recovered from exception: "
+                          << e.what() << "\n";
+            } catch (...) {
+                std::cerr << "[nvxk_workbench] worker recovered from unknown exception\n";
+            }
         }
     }
 }
@@ -1324,6 +1345,7 @@ void WorkbenchHttpServer::stop() {
 }
 
 void WorkbenchHttpServer::serve_client(intptr_t client_sock) {
+    ClientSocketGuard socket_guard{client_sock};
     std::string req;
     char buf[4096];
     size_t content_length = 0;
@@ -1373,7 +1395,6 @@ void WorkbenchHttpServer::serve_client(intptr_t client_sock) {
     }
 
     if (header_end == std::string::npos) {
-        CLOSE_SOCK(client_sock);
         return;
     }
 
@@ -1409,7 +1430,18 @@ void WorkbenchHttpServer::serve_client(intptr_t client_sock) {
             resp_body = "{\"ok\":false,\"error\":\"Forbidden Host or Origin (localhost only)\"}";
         } else {
             const std::string body = req.substr(header_end + 4, content_length);
-            resp_body = handle_api_request(method, path, body, status_code, content_type);
+            try {
+                resp_body = handle_api_request(method, path, body, status_code, content_type);
+            } catch (const std::exception& e) {
+                status_code = 500;
+                content_type = "application/json; charset=utf-8";
+                resp_body = "{\"ok\":false,\"error\":\"Internal server error: " +
+                            json_escape(e.what()) + "\"}";
+            } catch (...) {
+                status_code = 500;
+                content_type = "application/json; charset=utf-8";
+                resp_body = "{\"ok\":false,\"error\":\"Internal server error\"}";
+            }
         }
     }
 
@@ -1446,7 +1478,6 @@ void WorkbenchHttpServer::serve_client(intptr_t client_sock) {
         if (n <= 0) break;
         sent += static_cast<size_t>(n);
     }
-    CLOSE_SOCK(client_sock);
 }
 
 }  // namespace nvxk_wb
