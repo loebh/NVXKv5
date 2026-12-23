@@ -181,6 +181,11 @@ public:
     size_t allocated_bytes() const { return b_bytes_ + a_bytes_; }
 
     // Pre-allocate 64-byte aligned scratchpads BEFORE entering any OpenMP parallel region.
+    // Scratchpads only hold transient packed tiles: when a larger footprint is requested,
+    // the old buffers are freed and reset to nullptr/0 before the new buffers are allocated,
+    // so the transient peak never exceeds memory_budget_bytes. Requests rejected by the
+    // overflow/budget checks throw without touching the workspace; if an allocation fails,
+    // the workspace is left empty (allocated_bytes() == 0) and can be reused by a later call.
     void prepare_f32(size_t b_floats, size_t a_floats_per_thread, int num_threads);
     void prepare_f64(size_t b_doubles, size_t a_doubles_per_thread, int num_threads);
 

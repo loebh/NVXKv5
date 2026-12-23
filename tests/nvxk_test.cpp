@@ -8,12 +8,26 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <new>
 #include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
 #if defined(_OPENMP)
 #include <omp.h>
+#endif
+
+// ASan aborts on allocation failure unless allocator_may_return_null is set,
+// so the impossible-allocation path is exercised only in regular builds.
+#if defined(__SANITIZE_ADDRESS__)
+#define NVXK_TEST_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define NVXK_TEST_ASAN 1
+#endif
+#endif
+#ifndef NVXK_TEST_ASAN
+#define NVXK_TEST_ASAN 0
 #endif
 
 #define XK_CHECK(cond)                                                     \
@@ -442,6 +456,60 @@ void test_double_buffered_workspace_budget() {
     }
 }
 
+void test_workspace_reuse_after_failure() {
+    // Rejecting a request that exceeds the budget must leave the workspace in a
+    // consistent state; a subsequent valid prepare must still succeed.
+    {
+        XK_Workspace ws(64 * 1024);
+        ws.prepare_f32(4 * 1024, 4 * 1024, 1);  // 16 KiB B + 16 KiB A
+        XK_CHECK(ws.allocated_bytes() == 32 * 1024);
+        XK_CHECK(ws.b_packed() != nullptr);
+        XK_CHECK(ws.a_packed_for_thread(0) != nullptr);
+
+        XK_EXPECT_THROW(ws.prepare_f32(20 * 1024, 4 * 1024, 1), std::length_error);
+        XK_CHECK(ws.allocated_bytes() <= 64 * 1024);
+        XK_CHECK(ws.b_packed() != nullptr);
+
+        ws.prepare_f32(8 * 1024, 8 * 1024, 1);  // 32 KiB B + 32 KiB A = 64 KiB
+        XK_CHECK(ws.allocated_bytes() == 64 * 1024);
+        XK_CHECK(ws.b_packed() != nullptr);
+        XK_CHECK(ws.a_packed_for_thread(0) != nullptr);
+        ws.b_packed()[0] = 3.5f;
+        ws.a_packed_for_thread(0)[0] = -1.25f;
+        XK_CHECK(ws.b_packed()[0] == 3.5f);
+        XK_CHECK(ws.a_packed_for_thread(0)[0] == -1.25f);
+    }
+
+    // A failed grow must have released the old scratchpad first: the workspace
+    // is left empty (no leak, no dangling pointer) and can be reused afterwards.
+#if !NVXK_TEST_ASAN
+    {
+        XK_Workspace unlimited(0);  // 0 = unlimited budget
+        unlimited.prepare_f32(1024, 256, 2);
+        XK_CHECK(unlimited.allocated_bytes() > 0);
+        XK_CHECK(unlimited.b_packed() != nullptr);
+        XK_CHECK(unlimited.a_packed_for_thread(1) != nullptr);
+
+        const size_t impossible_floats =
+            std::numeric_limits<size_t>::max() / sizeof(float) - 1;
+        XK_EXPECT_THROW(unlimited.prepare_f32(impossible_floats, 0, 1), std::bad_alloc);
+        XK_CHECK(unlimited.allocated_bytes() == 0);
+        XK_CHECK(unlimited.b_packed() == nullptr);
+        XK_CHECK(unlimited.a_packed_for_thread(0) == nullptr);
+
+        unlimited.prepare_f32(64, 16, 2);
+        XK_CHECK(unlimited.allocated_bytes() == (64 + 32) * sizeof(float));
+        XK_CHECK(unlimited.b_packed() != nullptr);
+        XK_CHECK(unlimited.a_packed_for_thread(0) != nullptr);
+        XK_CHECK(unlimited.a_packed_for_thread(1) != nullptr);
+        unlimited.b_packed()[0] = 9.0f;
+        unlimited.a_packed_for_thread(1)[0] = 4.0f;
+        XK_CHECK(unlimited.b_packed()[0] == 9.0f);
+        XK_CHECK(unlimited.a_packed_for_thread(1)[0] == 4.0f);
+    }
+#endif
+}
+
 void test_c_abi() {
     const size_t M = 19, K = 23, N = 29;
     std::vector<float> A(M * K, 1.5f), B(K * N, -0.5f), C(M * N, 0.0f);
@@ -841,6 +909,7 @@ int main() {
     test_graceful_memory_budget_clamping();
     test_gemm_omp_respects_plan();
     test_double_buffered_workspace_budget();
+    test_workspace_reuse_after_failure();
     test_c_abi();
     test_aliasing_rejection();
     test_integer_gemm_and_overflow();

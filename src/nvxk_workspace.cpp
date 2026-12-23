@@ -77,42 +77,28 @@ void XK_Workspace::prepare_raw(size_t elem_size, size_t b_elems,
         throw std::length_error("XK_Workspace: required scratchpad exceeds memory budget");
     }
 
-    const size_t retained_b = (need_b_bytes > b_bytes_) ? need_b_bytes : b_bytes_;
-    const size_t retained_a = (need_a_bytes > a_bytes_) ? need_a_bytes : a_bytes_;
-    const bool watermark_exceeds_budget =
-        (budget_bytes_ > 0) &&
-        (retained_b > budget_bytes_ || retained_a > budget_bytes_ - retained_b);
-
-    if (watermark_exceeds_budget) {
-        // Reallocate to exact needed sizes so retained watermark never exceeds budget_bytes_.
-        void* next_b = xk_aligned_alloc(need_b_bytes);
+    const bool need_grow = need_b_bytes > b_bytes_ || need_a_bytes > a_bytes_;
+    if (need_grow) {
+        // The packed buffers are transient scratchpads, never live data. Free the
+        // previous buffers and reset the pointers/sizes to null/zero BEFORE
+        // allocating the replacements, so the transient peak never exceeds
+        // memory_budget_bytes_. If allocation throws, the workspace stays in a
+        // valid empty state and a later prepare call can reuse it.
+        release();
+        void* next_b = nullptr;
         void* next_a = nullptr;
         try {
+            next_b = xk_aligned_alloc(need_b_bytes);
             next_a = xk_aligned_alloc(need_a_bytes);
         } catch (...) {
+            xk_aligned_free(next_a);
             xk_aligned_free(next_b);
             throw;
         }
-        xk_aligned_free(b_ptr_);
-        xk_aligned_free(a_ptr_);
         b_ptr_ = next_b;
         b_bytes_ = need_b_bytes;
         a_ptr_ = next_a;
         a_bytes_ = need_a_bytes;
-    } else {
-        if (need_b_bytes > b_bytes_) {
-            void* next_b = xk_aligned_alloc(need_b_bytes);
-            xk_aligned_free(b_ptr_);
-            b_ptr_ = next_b;
-            b_bytes_ = need_b_bytes;
-        }
-
-        if (need_a_bytes > a_bytes_) {
-            void* next_a = xk_aligned_alloc(need_a_bytes);
-            xk_aligned_free(a_ptr_);
-            a_ptr_ = next_a;
-            a_bytes_ = need_a_bytes;
-        }
     }
 
     a_slot_stride_ = slot_stride;
