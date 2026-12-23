@@ -191,6 +191,11 @@ if(NVXK_ENABLE_BENCHMARKS)
     target_compile_options(nvxk_transformer_bench PRIVATE ${NVXK_OPT_FLAGS})
     target_link_libraries(nvxk_transformer_bench PRIVATE nvxk_core)
 
+    # Chặng 2B: Planner Regret evaluation (interleaved 1T / MT-AxisM / MT-AxisN).
+    add_executable(nvxk_planner_regret benchmarks/planner_regret.cpp)
+    target_compile_options(nvxk_planner_regret PRIVATE ${NVXK_OPT_FLAGS})
+    target_link_libraries(nvxk_planner_regret PRIVATE nvxk_core)
+
     add_executable(nvxk_cli src/cli/nvxk_cli.cpp)
     target_compile_options(nvxk_cli PRIVATE ${NVXK_OPT_FLAGS})
     target_link_libraries(nvxk_cli PRIVATE nvxk_core)
