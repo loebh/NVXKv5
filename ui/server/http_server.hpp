@@ -14,6 +14,12 @@
 
 namespace nvxk_wb {
 
+// Strict loopback allow-list used to reject DNS-rebinding / cross-origin
+// requests. Host names are matched exactly (never by prefix); the Origin
+// port must match the port the workbench is actually listening on.
+bool is_allowed_local_host(const std::string& host);
+bool is_allowed_local_origin(const std::string& origin, uint16_t port);
+
 class WorkbenchHttpServer {
 public:
     WorkbenchHttpServer(WorkbenchEngine& engine,

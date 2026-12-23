@@ -112,6 +112,30 @@ int main() {
 
     // 8. Test REST API Handlers (Core + v5 Web-Only Telemetry, Pulse, SIMD, Config, Logs, CSV List)
     WorkbenchHttpServer srv(engine, "ui/web", "results");
+
+    // 8a. Strict loopback Host/Origin allow-list (exact host + port, no prefix bypass)
+    {
+        const uint16_t port = 8765;
+        WB_CHECK(is_allowed_local_origin("", port));
+        WB_CHECK(is_allowed_local_origin("http://127.0.0.1:8765", port));
+        WB_CHECK(is_allowed_local_origin("http://localhost:8765", port));
+        WB_CHECK(is_allowed_local_origin("http://[::1]:8765", port));
+        WB_CHECK(!is_allowed_local_origin("http://localhost.evil.com", port));
+        WB_CHECK(!is_allowed_local_origin("http://127.0.0.1.evil.com", port));
+        WB_CHECK(!is_allowed_local_origin("http://localhost:8765.evil.com", port));
+        WB_CHECK(!is_allowed_local_origin("http://localhost:9999", port));
+        WB_CHECK(!is_allowed_local_origin("https://localhost:8765", port));
+        WB_CHECK(!is_allowed_local_origin("http://localhost@evil.com", port));
+        WB_CHECK(!is_allowed_local_origin("http://localhost/evil", port));
+        WB_CHECK(!is_allowed_local_origin("http://evil.com/http://localhost", port));
+        WB_CHECK(is_allowed_local_host("localhost:8765"));
+        WB_CHECK(is_allowed_local_host("127.0.0.1"));
+        WB_CHECK(is_allowed_local_host("[::1]:8765"));
+        WB_CHECK(!is_allowed_local_host("localhost.evil.com"));
+        WB_CHECK(!is_allowed_local_host("evil.com"));
+        WB_CHECK(!is_allowed_local_host("localhost:notaport"));
+    }
+
     int code = 0;
     std::string ct;
     std::string state_json = srv.handle_api_request("GET", "/api/state", "", code, ct);

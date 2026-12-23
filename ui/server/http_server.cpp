@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -67,21 +68,89 @@ inline std::string extract_header_value(const std::string& lower_hdrs, const std
     return {};
 }
 
-inline bool is_allowed_local_host(const std::string& host) {
-    if (host.empty()) return true;
-    const size_t colon = host.rfind(':');
-    const std::string h = (colon != std::string::npos && host.find(']') == std::string::npos)
-                              ? host.substr(0, colon) : host;
-    return h == "127.0.0.1" || h == "localhost" || h == "[::1]";
+}  // namespace
+
+namespace {
+
+bool is_loopback_host_name(const std::string& host) {
+    return host == "127.0.0.1" || host == "localhost" || host == "[::1]";
 }
 
-inline bool is_allowed_local_origin(const std::string& origin) {
-    if (origin.empty()) return true;
-    return origin.rfind("http://127.0.0.1", 0) == 0 ||
-           origin.rfind("http://localhost", 0) == 0 ||
-           origin.rfind("http://[::1]", 0) == 0;
+bool is_decimal_port(const std::string& text, unsigned long& out_port) {
+    if (text.empty()) return false;
+    for (const char c : text) {
+        if (c < '0' || c > '9') return false;
+    }
+    errno = 0;
+    char* endp = nullptr;
+    const unsigned long value = std::strtoul(text.c_str(), &endp, 10);
+    if (errno != 0 || endp == text.c_str() || *endp != '\0' || value > 65535UL) return false;
+    out_port = value;
+    return true;
 }
+
+// Splits "host[:port]" (IPv6 literals keep their brackets) without accepting
+// userinfo, paths, or anything else that could smuggle a different authority.
+bool split_authority(const std::string& authority, std::string& out_host,
+                     std::string& out_port) {
+    out_host.clear();
+    out_port.clear();
+    if (authority.empty()) return false;
+    if (authority.find_first_of("@/?#\\") != std::string::npos) return false;
+    if (authority.front() == '[') {
+        const size_t close = authority.find(']');
+        if (close == std::string::npos) return false;
+        out_host = authority.substr(0, close + 1);
+        const std::string rest = authority.substr(close + 1);
+        if (!rest.empty()) {
+            if (rest.front() != ':') return false;
+            out_port = rest.substr(1);
+        }
+        return true;
+    }
+    const size_t colon = authority.rfind(':');
+    if (colon != std::string::npos) {
+        out_host = authority.substr(0, colon);
+        out_port = authority.substr(colon + 1);
+    } else {
+        out_host = authority;
+    }
+    return out_host.find(':') == std::string::npos;
+}
+
 }  // namespace
+
+bool is_allowed_local_host(const std::string& host) {
+    if (host.empty()) return true;
+    std::string lower = host;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::string name;
+    std::string port;
+    if (!split_authority(lower, name, port)) return false;
+    if (!port.empty()) {
+        unsigned long parsed = 0;
+        if (!is_decimal_port(port, parsed)) return false;
+    }
+    return is_loopback_host_name(name);
+}
+
+bool is_allowed_local_origin(const std::string& origin, uint16_t port) {
+    if (origin.empty()) return true;  // non-browser clients do not send Origin
+    std::string lower = origin;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string scheme = "http://";
+    if (lower.compare(0, scheme.size(), scheme) != 0) return false;
+    std::string name;
+    std::string port_text;
+    if (!split_authority(lower.substr(scheme.size()), name, port_text)) return false;
+    if (!is_loopback_host_name(name)) return false;
+    if (port_text.empty()) return port == 80;
+    unsigned long parsed = 0;
+    if (!is_decimal_port(port_text, parsed)) return false;
+    return parsed == static_cast<unsigned long>(port);
+}
 
 
 namespace {
@@ -1286,7 +1355,7 @@ void WorkbenchHttpServer::serve_client(intptr_t client_sock) {
         const std::string host_hdr = extract_header_value(lower_hdrs, "host:");
         const std::string origin_hdr = extract_header_value(lower_hdrs, "origin:");
         if (!is_allowed_local_host(host_hdr) ||
-            (method == "POST" && !is_allowed_local_origin(origin_hdr))) {
+            (method == "POST" && !is_allowed_local_origin(origin_hdr, port_))) {
             status_code = 403;
             resp_body = "{\"ok\":false,\"error\":\"Forbidden Host or Origin (localhost only)\"}";
         } else {
