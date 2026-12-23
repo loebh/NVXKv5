@@ -604,6 +604,53 @@ std::string read_file_bytes(const std::string& path, bool& ok) {
     return oss.str();
 }
 
+// Resolves a user-supplied CSV name inside results_dir and guarantees the
+// canonical target stays below that directory (no ../, absolute paths,
+// symlink escapes, or non-CSV files).
+bool resolve_results_csv_path(const std::string& results_dir,
+                              const std::string& requested,
+                              std::string& out_path,
+                              std::string& out_error) {
+    namespace fs = std::filesystem;
+    out_path.clear();
+    if (requested.empty()) {
+        out_error = "Missing CSV file name";
+        return false;
+    }
+    for (const unsigned char c : requested) {
+        if (c < 0x20 || c == 0x7f) {
+            out_error = "Invalid CSV file name";
+            return false;
+        }
+    }
+    std::error_code ec;
+    const fs::path root = fs::weakly_canonical(fs::path(results_dir), ec);
+    if (ec) {
+        out_error = "Results directory is not accessible";
+        return false;
+    }
+    const fs::path candidate = fs::weakly_canonical(root / fs::path(requested), ec);
+    if (ec) {
+        out_error = "Invalid CSV file path";
+        return false;
+    }
+    std::string ext = candidate.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (ext != ".csv") {
+        out_error = "Only .csv files can be imported";
+        return false;
+    }
+    const fs::path relative = candidate.lexically_relative(root);
+    auto it = relative.begin();
+    if (relative.empty() || it == relative.end() || *it == ".." || it->is_absolute()) {
+        out_error = "CSV path escapes the results directory";
+        return false;
+    }
+    out_path = candidate.string();
+    return true;
+}
+
 }  // namespace
 
 WorkbenchHttpServer::WorkbenchHttpServer(WorkbenchEngine& engine,
@@ -931,12 +978,14 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
 
     if (method == "POST" && path == "/api/benchmark/import_csv") {
         const std::string file = json_get_string(jbody, "file", "v2_opt_auto_asm.csv");
-        // Security: reject path traversal
-        if (file.find("..") != std::string::npos || file.find('/') != std::string::npos || file.find('\\') != std::string::npos) {
+        std::string resolved;
+        std::string path_error;
+        if (!resolve_results_csv_path(results_dir_, file, resolved, path_error)) {
             out_status_code = 400;
-            return "{\"ok\":false,\"error\":\"Invalid filename\"}";
+            return "{\"ok\":false,\"error\":\"" + json_escape(path_error) + "\"}";
         }
-        const size_t n = engine_.import_csv_results(results_dir_ + "/" + file, "CSV:" + file);
+        const size_t n = engine_.import_csv_results(
+            resolved, "CSV:" + std::filesystem::path(resolved).filename().string());
         return "{\"ok\":true,\"imported\":" + std::to_string(n) + "}";
     }
 

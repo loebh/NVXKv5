@@ -180,6 +180,36 @@ int main() {
                                                     "{\"file\":\"../secret.csv\"}", code, ct);
     WB_CHECK(code == 400);
 
+    // CSV import confinement: canonical target must stay inside results/
+    {
+        const char* rejected[] = {
+            "{\"file\":\"..\\\\secret.csv\"}",
+            "{\"file\":\"sub/../../secret.csv\"}",
+            "{\"file\":\"C:/Windows/win.ini\"}",
+            "{\"file\":\"not_a_csv.txt\"}",
+            "{\"file\":\"\"}"
+        };
+        for (const char* payload : rejected) {
+            srv.handle_api_request("POST", "/api/benchmark/import_csv", payload, code, ct);
+            WB_CHECK(code == 400);
+        }
+
+        const std::string csv_name = "nvxk_endpoint_import_test.csv";
+        const std::string csv_path = "results/" + csv_name;
+        {
+            std::ofstream out(csv_path);
+            out << "M,K,N,alg,req_t,used_t,min_s,med_s,mean_s,std_s,p95_s,p99_s,gflops,ws_kb,max_rel_err\n";
+            out << "64,64,64,auto,1,1,0.001,0.001,0.001,0.0001,0.0011,0.0012,5.0,64.0,0.00001\n";
+            WB_CHECK(static_cast<bool>(out));
+        }
+        const std::string imported = srv.handle_api_request(
+            "POST", "/api/benchmark/import_csv",
+            "{\"file\":\"" + csv_name + "\"}", code, ct);
+        std::remove(csv_path.c_str());
+        WB_CHECK(code == 200);
+        WB_CHECK(imported.find("\"imported\":1") != std::string::npos);
+    }
+
     // 9. Generalized BLAS GEMM + /api/logs + /api/logs/clear
     const std::string blas_req =
         "{\"precision\":\"f32\",\"layout\":\"col\",\"trans_a\":\"N\",\"trans_b\":\"T\","
