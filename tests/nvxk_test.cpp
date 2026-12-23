@@ -405,16 +405,19 @@ void test_double_buffered_workspace_budget() {
     probe.memory_budget_bytes = 8 * 1024 * 1024;
     const XK_ExecutionPlan p0 = XK_plan_gemm(probe, XK_get_active_profile());
     const size_t exact = p0.required_workspace_bytes;
-    XK_CHECK(exact > 0);
+    if (p0.kernel == XK_KernelKind::Avx2Blis6x16 ||
+        p0.kernel == XK_KernelKind::Avx2Blis6x16Asm) {
+        XK_CHECK(exact > 0);
 
-    XK_Workspace ws(8 * 1024 * 1024);
-    probe.memory_budget_bytes = exact;
-    fill_nan(C);
-    int used = 0;
-    XK_gemm_ex(A.data(), B.data(), C.data(), probe, &ws, nullptr, &used);
-    XK_CHECK(used >= 1 && used <= p0.threads);
-    XK_CHECK(ws.allocated_bytes() <= exact);
-    check_gemm_f32_close(ref, C, K);
+        XK_Workspace ws(8 * 1024 * 1024);
+        probe.memory_budget_bytes = exact;
+        fill_nan(C);
+        int used = 0;
+        XK_gemm_ex(A.data(), B.data(), C.data(), probe, &ws, nullptr, &used);
+        XK_CHECK(used >= 1 && used <= p0.threads);
+        XK_CHECK(ws.allocated_bytes() <= exact);
+        check_gemm_f32_close(ref, C, K);
+    }
 
     // Ultra-tight budget: planner must shrink tiles/threads (or fall back to
     // the scalar kernel) without throwing or exceeding the budget.

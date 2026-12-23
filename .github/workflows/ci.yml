@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux-default:
+    name: Linux / GCC / default
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (AVX2 dispatch, OpenMP, Highway, Workbench)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+      - name: CTest
+        run: ctest --test-dir build --output-on-failure
+
+  linux-sanitizers:
+    name: Linux / Clang / ASan+UBSan
+    runs-on: ubuntu-latest
+    env:
+      CC: clang
+      CXX: clang++
+      ASAN_OPTIONS: detect_leaks=0
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure with sanitizers
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DNVXK_ENABLE_SANITIZERS=ON
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+      - name: CTest
+        run: ctest --test-dir build --output-on-failure
+
+  linux-core-scalar:
+    name: Linux / GCC / scalar core + install smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (no OpenMP, no Highway, no Workbench, scalar fallback)
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          -DNVXK_ENABLE_OPENMP=OFF
+          -DNVXK_ENABLE_HIGHWAY=OFF
+          -DNVXK_BUILD_WORKBENCH=OFF
+          -DNVXK_FORCE_SCALAR_FALLBACK=ON
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+      - name: CTest
+        run: ctest --test-dir build --output-on-failure
+      - name: Install
+        run: cmake --install build --prefix "${{ runner.temp }}/nvxk-prefix"
+      - name: find_package(NVXK) smoke test
+        run: >
+          cmake -S tests/install_smoke -B smoke-build
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_PREFIX_PATH="${{ runner.temp }}/nvxk-prefix"
+      - name: Build and run smoke test
+        run: |
+          cmake --build smoke-build
+          ./smoke-build/nvxk_install_smoke
+
+  windows-ucrt64:
+    name: Windows / MSYS2 UCRT64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j
+      - name: CTest (all 3 suites)
+        run: ctest --test-dir build --output-on-failure
