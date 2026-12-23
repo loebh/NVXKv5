@@ -333,14 +333,42 @@ const JsonValue* json_find_field(const JsonValue& root, const std::string& key) 
     return (it != root.obj_val.end()) ? &it->second : nullptr;
 }
 
-JsonValue parse_json_root(const std::string& body) {
-    JsonValue root;
+bool parse_json_object(const std::string& body, JsonValue& out) {
     JsonParser parser(body);
-    if (!parser.parse(root) || root.type != JsonValue::Type::Object) {
-        root.type = JsonValue::Type::Object;
-        root.obj_val.clear();
+    if (!parser.parse(out) || out.type != JsonValue::Type::Object) {
+        return false;
     }
-    return root;
+    return true;
+}
+
+struct JsonFieldSpec {
+    const char* key;
+    JsonValue::Type type;
+    bool required;
+};
+
+bool validate_json_payload(const JsonValue& root,
+                           std::initializer_list<JsonFieldSpec> spec,
+                           std::string& out_error) {
+    for (const JsonFieldSpec& field : spec) {
+        const JsonValue* value = json_find_field(root, field.key);
+        if (value == nullptr) {
+            if (field.required) {
+                out_error = std::string("Missing required field '") + field.key + "'";
+                return false;
+            }
+            continue;
+        }
+        if (value->type != field.type) {
+            out_error = std::string("Field '") + field.key + "' has an invalid type";
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string json_error_response(const std::string& message) {
+    return "{\"ok\":false,\"error\":\"" + json_escape(message) + "\"}";
 }
 
 std::string json_get_string(const JsonValue& root, const std::string& key, const std::string& def = "") {
@@ -679,7 +707,11 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     out_status_code = 200;
     out_content_type = "application/json; charset=utf-8";
 
-    const JsonValue jbody = (method == "POST" && !body.empty()) ? parse_json_root(body) : JsonValue{};
+    JsonValue jbody;
+    if (method == "POST" && !body.empty() && !parse_json_object(body, jbody)) {
+        out_status_code = 400;
+        return json_error_response("Invalid JSON payload: expected a JSON object");
+    }
 
     if (method == "GET" && (path == "/" || path == "/index.html")) {
         bool ok = false;
@@ -808,6 +840,18 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     }
 
     if (method == "POST" && path == "/api/config") {
+        std::string jerr;
+        if (!validate_json_payload(jbody,
+                                   {{"gemm_backend", JsonValue::Type::String, false},
+                                    {"vector_backend", JsonValue::Type::String, false},
+                                    {"max_threads", JsonValue::Type::Number, false},
+                                    {"memory_budget_mb", JsonValue::Type::Number, false},
+                                    {"enable_hwloc_affinity", JsonValue::Type::Bool, false},
+                                    {"enable_trace", JsonValue::Type::Bool, false}},
+                                   jerr)) {
+            out_status_code = 400;
+            return json_error_response(jerr);
+        }
         auto cfg = nvxk::get_runtime_config();
         const std::string gbk = json_get_string(jbody, "gemm_backend", "");
         if (!gbk.empty()) cfg.gemm_backend = nvxk::parse_backend_kind(gbk);
@@ -842,6 +886,14 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     }
 
     if (method == "POST" && path == "/api/simd/benchmark") {
+        std::string jerr;
+        if (!validate_json_payload(jbody,
+                                   {{"n", JsonValue::Type::Number, false},
+                                    {"runs", JsonValue::Type::Number, false}},
+                                   jerr)) {
+            out_status_code = 400;
+            return json_error_response(jerr);
+        }
         const size_t n = static_cast<size_t>(std::max(256.0, json_get_number(jbody, "n", 65536)));
         const int runs = static_cast<int>(std::max(1.0, json_get_number(jbody, "runs", 5)));
         std::string err;
@@ -878,6 +930,13 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     }
 
     if (method == "POST" && path == "/api/calibrate") {
+        std::string jerr;
+        if (!validate_json_payload(jbody,
+                                   {{"budget_ms", JsonValue::Type::Number, false}},
+                                   jerr)) {
+            out_status_code = 400;
+            return json_error_response(jerr);
+        }
         const double budget_ms = json_get_number(jbody, "budget_ms", 200.0);
         XK_HardwareProfile prof;
         std::string err;
@@ -891,6 +950,19 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     }
 
     if (method == "POST" && path == "/api/plan") {
+        std::string jerr;
+        if (!validate_json_payload(jbody,
+                                   {{"M", JsonValue::Type::Number, true},
+                                    {"K", JsonValue::Type::Number, true},
+                                    {"N", JsonValue::Type::Number, true},
+                                    {"precision", JsonValue::Type::String, false},
+                                    {"backend", JsonValue::Type::String, false},
+                                    {"threads", JsonValue::Type::Number, false},
+                                    {"budget_kb", JsonValue::Type::Number, false}},
+                                   jerr)) {
+            out_status_code = 400;
+            return json_error_response(jerr);
+        }
         const size_t M = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "M", 256)));
         const size_t K = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "K", 256)));
         const size_t N = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "N", 256)));
@@ -925,6 +997,25 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     }
 
     if (method == "POST" && path == "/api/benchmark/start") {
+        std::string jerr;
+        if (!validate_json_payload(jbody,
+                                   {{"M", JsonValue::Type::Number, true},
+                                    {"K", JsonValue::Type::Number, true},
+                                    {"N", JsonValue::Type::Number, true},
+                                    {"precision", JsonValue::Type::String, false},
+                                    {"backends", JsonValue::Type::Array, false},
+                                    {"threads", JsonValue::Type::Number, false},
+                                    {"thread_counts", JsonValue::Type::Array, false},
+                                    {"runs", JsonValue::Type::Number, false},
+                                    {"cold_cache", JsonValue::Type::Bool, false},
+                                    {"measurement_mode", JsonValue::Type::Bool, false},
+                                    {"run_validation", JsonValue::Type::Bool, false},
+                                    {"budget_kb", JsonValue::Type::Number, false},
+                                    {"seed", JsonValue::Type::Number, false}},
+                                   jerr)) {
+            out_status_code = 400;
+            return json_error_response(jerr);
+        }
         BenchmarkConfig cfg;
         cfg.M = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "M", 256)));
         cfg.K = static_cast<size_t>(std::max(0.0, json_get_number(jbody, "K", 256)));
@@ -991,6 +1082,13 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     }
 
     if (method == "POST" && path == "/api/benchmark/import_csv") {
+        std::string jerr;
+        if (!validate_json_payload(jbody,
+                                   {{"file", JsonValue::Type::String, false}},
+                                   jerr)) {
+            out_status_code = 400;
+            return json_error_response(jerr);
+        }
         const std::string file = json_get_string(jbody, "file", "v2_opt_auto_asm.csv");
         std::string resolved;
         std::string path_error;
@@ -1004,6 +1102,24 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     }
 
     if (method == "POST" && path == "/api/matrix_lab/run") {
+        std::string jerr;
+        if (!validate_json_payload(jbody,
+                                   {{"M", JsonValue::Type::Number, true},
+                                    {"K", JsonValue::Type::Number, true},
+                                    {"N", JsonValue::Type::Number, true},
+                                    {"operation", JsonValue::Type::String, false},
+                                    {"precision", JsonValue::Type::String, false},
+                                    {"backend", JsonValue::Type::String, false},
+                                    {"threads", JsonValue::Type::Number, false},
+                                    {"budget_kb", JsonValue::Type::Number, false},
+                                    {"seed", JsonValue::Type::Number, false},
+                                    {"validate", JsonValue::Type::Bool, false},
+                                    {"custom_A", JsonValue::Type::Array, false},
+                                    {"custom_B", JsonValue::Type::Array, false}},
+                                   jerr)) {
+            out_status_code = 400;
+            return json_error_response(jerr);
+        }
         const std::string op = json_get_string(jbody, "operation", "gemm");
         const std::string prec = json_get_string(jbody, "precision", "f32");
         const std::string bk = json_get_string(jbody, "backend", "auto_asm");
@@ -1081,6 +1197,25 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     }
 
     if (method == "POST" && path == "/api/matrix_lab/blas") {
+        std::string jerr;
+        if (!validate_json_payload(jbody,
+                                   {{"M", JsonValue::Type::Number, true},
+                                    {"N", JsonValue::Type::Number, true},
+                                    {"K", JsonValue::Type::Number, true},
+                                    {"precision", JsonValue::Type::String, false},
+                                    {"layout", JsonValue::Type::String, false},
+                                    {"trans_a", JsonValue::Type::String, false},
+                                    {"trans_b", JsonValue::Type::String, false},
+                                    {"alpha", JsonValue::Type::Number, false},
+                                    {"beta", JsonValue::Type::Number, false},
+                                    {"threads", JsonValue::Type::Number, false},
+                                    {"budget_mb", JsonValue::Type::Number, false},
+                                    {"seed", JsonValue::Type::Number, false},
+                                    {"validate", JsonValue::Type::Bool, false}},
+                                   jerr)) {
+            out_status_code = 400;
+            return json_error_response(jerr);
+        }
         const std::string precision = json_get_string(jbody, "precision", "f32");
         const std::string layout = json_get_string(jbody, "layout", "row");
         const std::string trans_a = json_get_string(jbody, "trans_a", "N");
@@ -1125,6 +1260,15 @@ std::string WorkbenchHttpServer::handle_api_request(const std::string& method,
     }
 
     if (method == "POST" && path == "/api/reliability/run") {
+        std::string jerr;
+        if (!validate_json_payload(jbody,
+                                   {{"precision", JsonValue::Type::String, false},
+                                    {"backend", JsonValue::Type::String, false},
+                                    {"seed", JsonValue::Type::Number, false}},
+                                   jerr)) {
+            out_status_code = 400;
+            return json_error_response(jerr);
+        }
         const std::string prec = json_get_string(jbody, "precision", "f32");
         const std::string bk = json_get_string(jbody, "backend", "auto_asm");
         const uint32_t seed = static_cast<uint32_t>(std::max(0.0, json_get_number(jbody, "seed", 42)));

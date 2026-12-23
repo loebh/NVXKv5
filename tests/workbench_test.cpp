@@ -235,6 +235,36 @@ int main() {
         std::remove(not_a_dir.c_str());
     }
 
+    // Malformed, truncated, empty and wrongly typed JSON must yield 400 + JSON error
+    {
+        const char* bad_plan_payloads[] = {
+            "",
+            "{",
+            "{\"M\":256,\"K\":256}",
+            "{\"M\":\"256\",\"K\":256,\"N\":256}",
+            "[]"
+        };
+        for (const char* payload : bad_plan_payloads) {
+            const std::string r = srv.handle_api_request("POST", "/api/plan", payload, code, ct);
+            WB_CHECK(code == 400);
+            WB_CHECK(r.find("\"ok\":false") != std::string::npos);
+            WB_CHECK(r.find("\"error\"") != std::string::npos);
+        }
+        const std::string ok_plan = srv.handle_api_request(
+            "POST", "/api/plan", "{\"M\":64,\"K\":64,\"N\":64}", code, ct);
+        WB_CHECK(code == 200);
+        WB_CHECK(ok_plan.find("\"ok\":true") != std::string::npos);
+
+        srv.handle_api_request("POST", "/api/config", "{\"max_threads\":\"many\"}", code, ct);
+        WB_CHECK(code == 400);
+        srv.handle_api_request("POST", "/api/benchmark/start",
+                               "{\"M\":64,\"K\":64,\"N\":64,\"backends\":\"avx2\"}", code, ct);
+        WB_CHECK(code == 400);
+        srv.handle_api_request("POST", "/api/matrix_lab/blas",
+                               "{\"M\":16,\"N\":16,\"K\":16,\"alpha\":\"one\"}", code, ct);
+        WB_CHECK(code == 400);
+    }
+
     // 9. Generalized BLAS GEMM + /api/logs + /api/logs/clear
     const std::string blas_req =
         "{\"precision\":\"f32\",\"layout\":\"col\",\"trans_a\":\"N\",\"trans_b\":\"T\","
