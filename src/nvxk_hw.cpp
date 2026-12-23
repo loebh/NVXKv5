@@ -1,4 +1,4 @@
-#include <nvxk.h>
+#include "nvxk_internal.h"
 #include <nvxk/topology.hpp>
 #include <algorithm>
 #include <chrono>
@@ -180,7 +180,54 @@ XK_HardwareProfile& active_profile_storage() {
     return profile;
 }
 
+thread_local XK_CalibrationStability g_last_calib_stability;
+
 }  // namespace
+
+namespace xk_internal {
+
+double iqr_filtered_median(std::vector<double> samples,
+                           double* out_iqr_over_median) {
+    if (out_iqr_over_median != nullptr) *out_iqr_over_median = 0.0;
+    if (samples.empty()) return 0.0;
+    std::sort(samples.begin(), samples.end());
+
+    // Linear-interpolated percentile over the sorted samples.
+    auto percentile = [&samples](double p) {
+        const double pos = p * static_cast<double>(samples.size() - 1);
+        const size_t lo = static_cast<size_t>(pos);
+        const size_t hi = std::min(samples.size() - 1, lo + 1);
+        const double frac = pos - static_cast<double>(lo);
+        return samples[lo] * (1.0 - frac) + samples[hi] * frac;
+    };
+
+    const double q1 = percentile(0.25);
+    const double median = percentile(0.5);
+    const double q3 = percentile(0.75);
+    const double iqr = q3 - q1;
+    if (out_iqr_over_median != nullptr && median > 0.0) {
+        *out_iqr_over_median = iqr / median;
+    }
+    if (samples.size() < 4 || iqr <= 0.0) return median;
+
+    // Tukey fences: keep only samples inside [Q1 - 1.5*IQR, Q3 + 1.5*IQR].
+    const double lo_fence = q1 - 1.5 * iqr;
+    const double hi_fence = q3 + 1.5 * iqr;
+    std::vector<double> kept;
+    kept.reserve(samples.size());
+    for (double v : samples) {
+        if (v >= lo_fence && v <= hi_fence) kept.push_back(v);
+    }
+    if (kept.empty()) return median;
+    const size_t n = kept.size();
+    return (n % 2 == 1) ? kept[n / 2] : 0.5 * (kept[n / 2 - 1] + kept[n / 2]);
+}
+
+}  // namespace xk_internal
+
+XK_CalibrationStability XK_last_calibration_stability() {
+    return g_last_calib_stability;
+}
 
 XK_HardwareInfo XK_detect_hardware() {
     XK_HardwareInfo info;
@@ -296,22 +343,33 @@ XK_HardwareProfile XK_calibrate_hardware(double budget_ms) {
         const size_t N = 256;
         const bool use_asm = XK_has_avx2_asm_kernel();
         std::vector<float> A(N * N, 0.5f), B(N * N, 0.25f), C(N * N, 0.0f);
-        if (use_asm) XK_gemm_avx2_asm(A.data(), B.data(), C.data(), N, N, N);
-        else XK_gemm_avx2(A.data(), B.data(), C.data(), N, N, N);  // warm-up
+        // Time-based warm-up (~10 ms) so the core leaves its idle clock state.
+        const auto warm_start = steady_clock::now();
+        do {
+            if (use_asm) XK_gemm_avx2_asm(A.data(), B.data(), C.data(), N, N, N);
+            else XK_gemm_avx2(A.data(), B.data(), C.data(), N, N, N);
+        } while (duration<double>(steady_clock::now() - warm_start).count() < 0.030);
 
-        double best_sec = 1e9;
-        for (int r = 0; r < 5; ++r) {
+        std::vector<double> samples;
+        samples.reserve(9);
+        for (int r = 0; r < 9; ++r) {
             const auto s = steady_clock::now();
             if (use_asm) XK_gemm_avx2_asm(A.data(), B.data(), C.data(), N, N, N);
             else XK_gemm_avx2(A.data(), B.data(), C.data(), N, N, N);
             const auto e = steady_clock::now();
             const double dt = duration<double>(e - s).count();
-            if (dt > 0.0 && dt < best_sec) best_sec = dt;
-            if (duration<double>(e - t_start).count() > budget_sec * 0.35) break;
+            if (dt > 0.0) samples.push_back(dt);
+            // Always keep at least 5 samples: a single one is not a median.
+            if (samples.size() >= 5 &&
+                duration<double>(e - t_start).count() > budget_sec * 0.35) break;
         }
-        if (best_sec < 1e8 && best_sec > 0.0) {
+        double iqr_ratio = 0.0;
+        const double med_sec =
+            xk_internal::iqr_filtered_median(samples, &iqr_ratio);
+        g_last_calib_stability.peak_1t_iqr_over_median = iqr_ratio;
+        if (med_sec > 0.0) {
             const double flops = 2.0 * N * N * N;
-            profile.peak_gflops_1t = (flops / best_sec) * 1e-9;
+            profile.peak_gflops_1t = (flops / med_sec) * 1e-9;
         }
     }
 
@@ -322,19 +380,30 @@ XK_HardwareProfile XK_calibrate_hardware(double budget_ms) {
         const size_t count = std::min(target_bytes / sizeof(float),
                                       static_cast<size_t>(8 * 1024 * 1024));
         std::vector<float> a(count, 1.0f), b(count, 2.0f), c(count, 0.0f);
-        vector_add_avx2(a.data(), b.data(), c.data(), count);  // warm-up
-        double best_sec = 1e9;
-        for (int r = 0; r < 3; ++r) {
+        // Time-based warm-up (~10 ms) fills the caches and stabilizes the clock.
+        const auto warm_start = steady_clock::now();
+        do {
+            vector_add_avx2(a.data(), b.data(), c.data(), count);
+        } while (duration<double>(steady_clock::now() - warm_start).count() < 0.030);
+
+        std::vector<double> samples;
+        samples.reserve(9);
+        for (int r = 0; r < 9; ++r) {
             const auto s = steady_clock::now();
             vector_add_avx2(a.data(), b.data(), c.data(), count);
             const auto e = steady_clock::now();
             const double dt = duration<double>(e - s).count();
-            if (dt > 0.0 && dt < best_sec) best_sec = dt;
-            if (duration<double>(e - t_start).count() > budget_sec * 0.72) break;
+            if (dt > 0.0) samples.push_back(dt);
+            if (samples.size() >= 5 &&
+                duration<double>(e - t_start).count() > budget_sec * 0.72) break;
         }
-        if (best_sec < 1e8 && best_sec > 0.0) {
+        double iqr_ratio = 0.0;
+        const double med_sec =
+            xk_internal::iqr_filtered_median(samples, &iqr_ratio);
+        g_last_calib_stability.mem_bandwidth_iqr_over_median = iqr_ratio;
+        if (med_sec > 0.0) {
             profile.mem_bandwidth_gbs =
-                (3.0 * static_cast<double>(count) * sizeof(float) / best_sec) * 1e-9;
+                (3.0 * static_cast<double>(count) * sizeof(float) / med_sec) * 1e-9;
         }
     }
 
@@ -386,8 +455,13 @@ XK_HardwareProfile XK_calibrate_hardware(double budget_ms) {
 
         std::sort(call_samples_us.begin(), call_samples_us.end());
         std::sort(barrier_samples_us.begin(), barrier_samples_us.end());
-        const double med_call_us = call_samples_us[kBatches / 2];
-        const double med_barrier_us = barrier_samples_us[kBatches / 2];
+        double fork_iqr = 0.0, barrier_iqr = 0.0;
+        const double med_call_us =
+            xk_internal::iqr_filtered_median(call_samples_us, &fork_iqr);
+        const double med_barrier_us =
+            xk_internal::iqr_filtered_median(barrier_samples_us, &barrier_iqr);
+        g_last_calib_stability.omp_fork_iqr_over_median = fork_iqr;
+        g_last_calib_stability.omp_barrier_iqr_over_median = barrier_iqr;
 
         profile.omp_barrier_overhead_us = std::max(1.0, std::min(150.0, med_barrier_us));
         profile.omp_fork_overhead_us =
@@ -404,26 +478,31 @@ XK_HardwareProfile XK_calibrate_hardware(double budget_ms) {
         const int phys = profile.hw.physical_cores;
         const int logt = profile.hw.logical_threads;
 
-        // Warmup both thread counts, then measure median-of-3 interleaved samples
+        // Warmup both thread counts, then measure interleaved samples so clock
+        // drift hits both candidates equally; the IQR median rejects outliers.
         XK_gemm_omp(A.data(), B.data(), C.data(), N, N, N, phys);
         XK_gemm_omp(A.data(), B.data(), C.data(), N, N, N, logt);
-        double phys_samples[3] = {0.0, 0.0, 0.0};
-        double log_samples[3] = {0.0, 0.0, 0.0};
-        for (int s = 0; s < 3; ++s) {
+        std::vector<double> phys_samples;
+        std::vector<double> log_samples;
+        phys_samples.reserve(9);
+        log_samples.reserve(9);
+        for (int s = 0; s < 9; ++s) {
             const auto sp = steady_clock::now();
             XK_gemm_omp(A.data(), B.data(), C.data(), N, N, N, phys);
             const auto ep = steady_clock::now();
-            phys_samples[s] = duration<double>(ep - sp).count();
+            phys_samples.push_back(duration<double>(ep - sp).count());
 
             const auto sl = steady_clock::now();
             XK_gemm_omp(A.data(), B.data(), C.data(), N, N, N, logt);
             const auto el = steady_clock::now();
-            log_samples[s] = duration<double>(el - sl).count();
+            log_samples.push_back(duration<double>(el - sl).count());
+            if (log_samples.size() >= 5 &&
+                duration<double>(steady_clock::now() - t_start).count() > budget_sec) break;
         }
-        std::sort(phys_samples, phys_samples + 3);
-        std::sort(log_samples, log_samples + 3);
-        const double t_phys = phys_samples[1];
-        const double t_log = log_samples[1];
+        double smt_iqr = 0.0;
+        const double t_phys = xk_internal::iqr_filtered_median(phys_samples);
+        const double t_log = xk_internal::iqr_filtered_median(log_samples, &smt_iqr);
+        g_last_calib_stability.smt_efficiency_iqr_over_median = smt_iqr;
 
         if (t_phys > 0.0 && t_log > 0.0) {
             const double extra_ratio = (t_phys / t_log) - 1.0;

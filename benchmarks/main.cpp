@@ -352,8 +352,26 @@ int main(int argc, char** argv) {
     cout << "Profile    : " << (profile.calibrated ? "Calibrated" : "Default")
          << " (1T=" << fixed << setprecision(1) << profile.peak_gflops_1t
          << " GFLOPS, BW=" << profile.mem_bandwidth_gbs << " GB/s, OMP fork="
-         << profile.omp_fork_overhead_us << " us, SMT eff="
+         << profile.omp_fork_overhead_us << " us, barrier="
+         << profile.omp_barrier_overhead_us << " us, SMT eff="
          << setprecision(2) << profile.smt_efficiency << ")\n";
+    if (opt.calibrate) {
+        const XK_CalibrationStability stab = XK_last_calibration_stability();
+        auto pct = [](double r) { return r * 100.0; };
+        cout << "[calib] stability IQR/median: 1T-peak=" << fixed << setprecision(1)
+             << pct(stab.peak_1t_iqr_over_median) << "%, BW="
+             << pct(stab.mem_bandwidth_iqr_over_median) << "%, fork="
+             << pct(stab.omp_fork_iqr_over_median) << "%, barrier="
+             << pct(stab.omp_barrier_iqr_over_median) << "%, SMT="
+             << pct(stab.smt_efficiency_iqr_over_median) << "%";
+        if (stab.peak_1t_iqr_over_median > 0.10 ||
+            stab.mem_bandwidth_iqr_over_median > 0.10 ||
+            stab.omp_fork_iqr_over_median > 0.25 ||
+            stab.omp_barrier_iqr_over_median > 0.25) {
+            cout << "  [WARN] noisy samples: OS background load likely";
+        }
+        cout << "\n";
+    }
     cout << "Cache Mode : " << (opt.cold_cache ? "cold-cache (flush outside timer)" : "warm-cache")
          << " | Runs=" << opt.runs << "\n";
     cout << "=====================================================================\n\n";

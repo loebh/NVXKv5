@@ -1,5 +1,6 @@
 #include <nvxk.h>
 #include <nvxk_c.h>
+#include "nvxk_internal.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -311,6 +312,28 @@ void test_thin_m_streaming_and_n_axis() {
 #endif
         }
     }
+}
+
+void test_iqr_filtered_median() {
+    // Uniform samples: the median is kept.
+    XK_CHECK(std::fabs(xk_internal::iqr_filtered_median({5.0, 5.0, 5.0, 5.0}) - 5.0) < 1e-12);
+    // A single huge outlier is rejected by the Tukey fence.
+    double ratio = 0.0;
+    const double med = xk_internal::iqr_filtered_median(
+        {10.0, 10.1, 9.9, 10.2, 9.8, 1000.0, 10.05, 9.95, 10.15}, &ratio);
+    XK_CHECK(med >= 9.8 && med <= 10.2);
+    XK_CHECK(ratio > 0.0);
+    // Fewer than 4 elements: no filtering, plain median.
+    XK_CHECK(std::fabs(xk_internal::iqr_filtered_median({3.0, 1.0, 2.0}) - 2.0) < 1e-12);
+    // Even count without outliers: mean of the two middle values.
+    XK_CHECK(std::fabs(xk_internal::iqr_filtered_median({4.0, 1.0, 3.0, 2.0}) - 2.5) < 1e-12);
+    // Empty input.
+    XK_CHECK(xk_internal::iqr_filtered_median({}) == 0.0);
+    // Two-sided outliers are both rejected.
+    const double med2 = xk_internal::iqr_filtered_median(
+        {1.0, 1.1, 0.9, 1.05, 0.95, -500.0, 500.0, 1.02, 0.98});
+    XK_CHECK(med2 >= 0.9 && med2 <= 1.1);
+    std::cout << "[OK] IQR-filtered median (outliers, uniform, small, empty)\n";
 }
 
 void test_gemv_row1_register_kernel() {
@@ -1661,6 +1684,7 @@ int main() {
     test_odd_and_large_k_gemm_f64();
     test_thin_m_streaming_and_n_axis();
     test_gemv_row1_register_kernel();
+    test_iqr_filtered_median();
     test_planner_small_m_wide_n_axis();
     test_differential_randomized_shapes();
     test_graceful_memory_budget_clamping();

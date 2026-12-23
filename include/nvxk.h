@@ -301,6 +301,19 @@ private:
 // ============================================================================
 XK_HardwareInfo XK_detect_hardware();
 XK_HardwareProfile XK_default_hardware_profile();
+// Dispersion of the last XK_calibrate_hardware() probe samples, reported as
+// IQR/median (0 when unavailable). Large percentages mean OS background load
+// made the measurement noisy, so the calibrated numbers should be re-checked.
+struct XK_CalibrationStability {
+    double peak_1t_iqr_over_median = 0.0;
+    double mem_bandwidth_iqr_over_median = 0.0;
+    double omp_fork_iqr_over_median = 0.0;
+    double omp_barrier_iqr_over_median = 0.0;
+    double smt_efficiency_iqr_over_median = 0.0;
+};
+
+XK_CalibrationStability XK_last_calibration_stability();
+
 XK_HardwareProfile XK_calibrate_hardware(double budget_ms = 200.0);
 bool XK_save_hardware_profile(const XK_HardwareProfile& profile,
                               const std::string& path);

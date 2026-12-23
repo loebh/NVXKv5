@@ -8,6 +8,15 @@ namespace xk_internal {
 
 XK_Workspace& default_thread_workspace();
 
+// Statistics helper shared by the calibration probes and the unit tests.
+// Sorts a copy, discards Tukey IQR outliers ([Q1 - 1.5*IQR, Q3 + 1.5*IQR])
+// and returns the median of the retained samples. Fewer than 4 samples or a
+// degenerate IQR (all values equal) keep every sample.
+// out_iqr_over_median (optional) reports the dispersion of the unfiltered
+// samples (0 when the median is <= 0).
+double iqr_filtered_median(std::vector<double> samples,
+                           double* out_iqr_over_median = nullptr);
+
 // ---------------------------------------------------------------------------
 // Fused epilogue helpers (shared by scalar and AVX2 kernels)
 // ---------------------------------------------------------------------------
