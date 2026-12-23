@@ -387,6 +387,58 @@ void test_gemm_omp_respects_plan() {
 #endif
 }
 
+void test_double_buffered_workspace_budget() {
+    // The AxisM OpenMP driver double-buffers B_packed. Reserving exactly the
+    // planner's worst-case footprint must keep the real allocation within
+    // memory_budget_bytes.
+    const size_t M = 512, K = 1024, N = 512;
+    std::vector<float> A(M * K), B(K * N), C(M * N);
+    for (size_t i = 0; i < M * K; ++i) A[i] = static_cast<float>(static_cast<int>(i % 13) - 6) * 0.125f;
+    for (size_t i = 0; i < K * N; ++i) B[i] = static_cast<float>(static_cast<int>(i % 11) - 5) * 0.25f;
+    std::vector<double> ref;
+    compute_ref_f64(A, B, ref, M, K, N);
+
+    XK_WorkloadDesc probe(M, K, N, sizeof(float));
+    probe.mode = XK_ExecMode::Manual;
+    probe.manual_threads = 8;
+    probe.prefer_asm_kernel = false;
+    probe.memory_budget_bytes = 8 * 1024 * 1024;
+    const XK_ExecutionPlan p0 = XK_plan_gemm(probe, XK_get_active_profile());
+    const size_t exact = p0.required_workspace_bytes;
+    XK_CHECK(exact > 0);
+
+    XK_Workspace ws(8 * 1024 * 1024);
+    probe.memory_budget_bytes = exact;
+    fill_nan(C);
+    int used = 0;
+    XK_gemm_ex(A.data(), B.data(), C.data(), probe, &ws, nullptr, &used);
+    XK_CHECK(used >= 1 && used <= p0.threads);
+    XK_CHECK(ws.allocated_bytes() <= exact);
+    check_gemm_f32_close(ref, C, K);
+
+    // Ultra-tight budget: planner must shrink tiles/threads (or fall back to
+    // the scalar kernel) without throwing or exceeding the budget.
+    {
+        const size_t m = 128, k = 128, n = 128;
+        std::vector<float> At(m * k), Bt(k * n), Ct(m * n);
+        for (size_t i = 0; i < m * k; ++i) At[i] = static_cast<float>(static_cast<int>(i % 7) - 3) * 0.5f;
+        for (size_t i = 0; i < k * n; ++i) Bt[i] = static_cast<float>(static_cast<int>(i % 5) - 2) * 0.25f;
+        std::vector<double> ref_t;
+        compute_ref_f64(At, Bt, ref_t, m, k, n);
+
+        XK_Workspace tiny(4 * 1024);
+        XK_WorkloadDesc wd(m, k, n);
+        wd.mode = XK_ExecMode::Manual;
+        wd.manual_threads = 8;
+        fill_nan(Ct);
+        int used_t = 0;
+        XK_gemm_ex(At.data(), Bt.data(), Ct.data(), wd, &tiny, nullptr, &used_t);
+        XK_CHECK(used_t >= 1 && used_t <= 8);
+        XK_CHECK(tiny.allocated_bytes() <= 4 * 1024);
+        check_gemm_f32_close(ref_t, Ct, k);
+    }
+}
+
 void test_c_abi() {
     const size_t M = 19, K = 23, N = 29;
     std::vector<float> A(M * K, 1.5f), B(K * N, -0.5f), C(M * N, 0.0f);
@@ -785,6 +837,7 @@ int main() {
     test_differential_randomized_shapes();
     test_graceful_memory_budget_clamping();
     test_gemm_omp_respects_plan();
+    test_double_buffered_workspace_budget();
     test_c_abi();
     test_aliasing_rejection();
     test_integer_gemm_and_overflow();

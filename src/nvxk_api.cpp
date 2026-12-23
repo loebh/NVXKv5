@@ -361,8 +361,12 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
             const size_t mc_c = xk_detail::checked_round_up(std::min(M, mc_v), mr);
             const size_t kc_c = std::min(K, kc_v);
             const size_t nc_c = xk_detail::checked_round_up(std::min(N, nc_v), nr);
+            const size_t b_elems = xk_detail::checked_element_count(kc_c, nc_c);
+            const size_t b_slots = (th > 1) ? 2 : 1;  // AxisM double-buffered B_packed
+            const size_t b_slot_elems =
+                (b_slots > 1) ? xk_detail::checked_round_up(b_elems, 16) : b_elems;
             const size_t b_b = xk_detail::checked_element_count(
-                xk_detail::checked_element_count(kc_c, nc_c), sizeof(T));
+                xk_detail::checked_element_count(b_slot_elems, b_slots), sizeof(T));
             const size_t a_slot = xk_detail::checked_round_up(
                 xk_detail::checked_element_count(mc_c, kc_c), align_elems);
             const size_t a_b = xk_detail::checked_element_count(

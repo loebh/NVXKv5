@@ -27,9 +27,16 @@ size_t blis_workspace_bytes(size_t M, size_t K, size_t N,
     const size_t mc_cap = xk_detail::checked_round_up(std::min(M, mc), mr);
     const size_t kc_cap = std::min(K, kc);
     const size_t nc_cap = xk_detail::checked_round_up(std::min(N, nc), nr);
+    const size_t b_elems = xk_detail::checked_element_count(kc_cap, nc_cap);
+    // The AxisM OpenMP driver double-buffers B_packed when the workspace allows
+    // it. Reserve that worst case for multi-threaded plans so memory_budget_bytes
+    // is never exceeded by the runtime allocation (single-thread uses one slot).
+    const size_t b_slots = (t_sz > 1) ? 2 : 1;
+    const size_t b_slot_elems =
+        (b_slots > 1) ? xk_detail::checked_round_up(b_elems, 16) : b_elems;
     const size_t b_bytes =
         xk_detail::checked_element_count(
-            xk_detail::checked_element_count(kc_cap, nc_cap), elem_bytes);
+            xk_detail::checked_element_count(b_slot_elems, b_slots), elem_bytes);
     const size_t a_slot = xk_detail::checked_round_up(
         xk_detail::checked_element_count(mc_cap, kc_cap), align_elems);
     const size_t a_bytes =
