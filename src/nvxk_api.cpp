@@ -682,28 +682,13 @@ void XK_gemm_blocked(const float* A, const float* B, float* C,
 void XK_gemm_omp(const float* A, const float* B, float* C,
                  size_t M, size_t K, size_t N, int thread_count,
                  int* actual_thread_count) {
-    xk_detail::checked_element_count(M, K);
-    xk_detail::checked_element_count(K, N);
-    xk_detail::checked_element_count(M, N);
-    if (actual_thread_count != 0) *actual_thread_count = 1;
-    if (thread_count < 1) thread_count = 1;
-    if (M == 0 || N == 0) return;
-    xk_detail::validate_ptrs(A, B, C, M, K, N, "XK_gemm_omp");
-    xk_detail::validate_no_aliasing(A, B, C, M, K, N,
-                                    sizeof(float), sizeof(float), sizeof(float),
-                                    "XK_gemm_omp");
-    if (K == 0 || thread_count == 1) {
-        XK_gemm_avx2(A, B, C, M, K, N);
-        return;
-    }
-    XK_Workspace& ws = xk_internal::default_thread_workspace();
+    // Route through the adaptive entry point so the OpenMP team size is the
+    // planner-approved p.threads, never the raw caller-supplied count.
     XK_WorkloadDesc wd(M, K, N, sizeof(float));
-    wd.mode = XK_ExecMode::Manual; wd.manual_threads = thread_count; wd.prefer_asm_kernel = false;
-    wd.memory_budget_bytes = resolve_effective_budget(0, ws);
-    const XK_ExecutionPlan p = XK_plan_gemm(wd, XK_get_active_profile());
-    xk_internal::gemm_avx2_blis_f32_omp(
-        A, B, C, M, K, N, p.mc, p.kc, p.nc, thread_count,
-        XK_ParallelAxis::Auto, ws, actual_thread_count, false);
+    wd.mode = XK_ExecMode::Manual;
+    wd.manual_threads = (thread_count < 1) ? 1 : thread_count;
+    wd.prefer_asm_kernel = false;
+    XK_gemm_ex(A, B, C, wd, nullptr, nullptr, actual_thread_count);
 }
 
 void XK_gemm_omp(const float* A, const float* B, float* C,

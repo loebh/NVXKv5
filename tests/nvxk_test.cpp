@@ -348,6 +348,45 @@ void test_graceful_memory_budget_clamping() {
     }
 }
 
+void test_gemm_omp_respects_plan() {
+    const size_t M = 384, K = 384, N = 384;
+    std::vector<float> A(M * K), B(K * N), C(M * N);
+    for (size_t i = 0; i < M * K; ++i) A[i] = static_cast<float>(static_cast<int>(i % 13) - 6) * 0.25f;
+    for (size_t i = 0; i < K * N; ++i) B[i] = static_cast<float>(static_cast<int>(i % 11) - 5) * 0.25f;
+    std::vector<double> ref;
+    compute_ref_f64(A, B, ref, M, K, N);
+
+    // K == 0 must still report one thread and zero the output.
+    {
+        std::vector<float> Cz(M * N, 7.0f);
+        int used = 0;
+        XK_gemm_omp(A.data(), B.data(), Cz.data(), M, 0, N, 4, &used);
+        XK_CHECK(used == 1);
+        for (float v : Cz) XK_CHECK(v == 0.0f);
+    }
+
+#if defined(_OPENMP)
+    // Requesting far more threads than the planner allows must still execute
+    // with p.threads (never the raw caller-supplied count).
+    const int requested = 1024;
+    int used = 0;
+    fill_nan(C);
+    XK_gemm_omp(A.data(), B.data(), C.data(), M, K, N, requested, &used);
+    check_gemm_f32_close(ref, C, K);
+
+    XK_WorkloadDesc probe(M, K, N, sizeof(float));
+    probe.mode = XK_ExecMode::Manual;
+    probe.manual_threads = requested;
+    probe.prefer_asm_kernel = false;
+    probe.memory_budget_bytes = 64 * 1024 * 1024;  // default thread-local workspace budget
+    const XK_ExecutionPlan p = XK_plan_gemm(probe, XK_get_active_profile());
+    XK_CHECK(p.threads >= 1);
+    XK_CHECK(p.threads <= omp_get_max_threads());
+    XK_CHECK(used >= 1);
+    XK_CHECK(used <= p.threads);
+#endif
+}
+
 void test_c_abi() {
     const size_t M = 19, K = 23, N = 29;
     std::vector<float> A(M * K, 1.5f), B(K * N, -0.5f), C(M * N, 0.0f);
@@ -745,6 +784,7 @@ int main() {
     test_thin_m_streaming_and_n_axis();
     test_differential_randomized_shapes();
     test_graceful_memory_budget_clamping();
+    test_gemm_omp_respects_plan();
     test_c_abi();
     test_aliasing_rejection();
     test_integer_gemm_and_overflow();
