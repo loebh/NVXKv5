@@ -1,6 +1,7 @@
 #include <nvxk.h>
 #include <nvxk_c.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1042,6 +1043,375 @@ void test_randomized_stress() {
     }
 }
 
+// ============================================================================
+// Fused epilogue tests & benchmark (v5)
+// ============================================================================
+double ref_activate_f64(double v, XK_EpilogueOp op) {
+    switch (op) {
+        case XK_EpilogueOp::Relu:
+            return v > 0.0 ? v : 0.0;
+        case XK_EpilogueOp::Gelu:
+            // Same tanh approximation as the Highway backend.
+            return 0.5 * v *
+                   (1.0 + std::tanh(0.7978845608028654 *
+                                    (v + 0.044715 * v * v * v)));
+        case XK_EpilogueOp::Silu:
+            return v / (1.0 + std::exp(-v));
+        default:
+            return v;
+    }
+}
+
+template <typename T>
+void apply_epilogue_ref(std::vector<T>& C, size_t M, size_t N,
+                        const XK_EpilogueDesc<T>& epi) {
+    for (size_t i = 0; i < M; ++i) {
+        for (size_t j = 0; j < N; ++j) {
+            double v = static_cast<double>(C[i * N + j]) *
+                       static_cast<double>(epi.scale);
+            if (epi.bias_mode == XK_BiasMode::Col) {
+                v += static_cast<double>(epi.bias[j]);
+            } else if (epi.bias_mode == XK_BiasMode::Row) {
+                v += static_cast<double>(epi.bias[i]);
+            }
+            C[i * N + j] = static_cast<T>(ref_activate_f64(v, epi.op));
+        }
+    }
+}
+
+// Differential test: Fused AVX2 GEMM+epilogue vs the same GEMM followed by a
+// scalar reference epilogue pass. Shapes include tails and K > KC so the
+// epilogue must run exactly once, on the last K-block only.
+template <typename T>
+void test_fused_epilogue(const char* label, double tol_plain, double tol_smooth) {
+    struct Shape { size_t M, N, K, kc; };
+    const Shape shapes[] = {
+        {37, 53, 600, 64},   // M%6, N%16 tails + 10 K-blocks
+        {7, 13, 19, 0},      // single K-block, tiny tails
+        {129, 33, 260, 32}   // large M tail + 9 K-blocks
+    };
+    const XK_EpilogueOp ops[] = {XK_EpilogueOp::None, XK_EpilogueOp::Relu,
+                                 XK_EpilogueOp::Gelu, XK_EpilogueOp::Silu,
+                                 XK_EpilogueOp::Scale};
+    const char* op_names[] = {"NONE", "RELU", "GELU", "SILU", "SCALE"};
+    const XK_BiasMode modes[] = {XK_BiasMode::None, XK_BiasMode::Col,
+                                 XK_BiasMode::Row};
+    const char* mode_names[] = {"nullptr", "COL", "ROW"};
+    const T scales[] = {T(1), T(1.7)};
+    const T betas[] = {T(0), T(0.5)};
+    const int thread_opts[] = {1, 4};
+
+    std::mt19937 rng(20261223u);
+    std::uniform_real_distribution<double> dist(-0.5, 0.5);
+    double worst_abs = 0.0;
+    double worst_rel = 0.0;
+
+    for (const Shape& s : shapes) {
+        const size_t M = s.M, N = s.N, K = s.K;
+        std::vector<T> A(M * K), B(K * N), C_init(M * N);
+        for (T& x : A) x = static_cast<T>(dist(rng));
+        for (T& x : B) x = static_cast<T>(dist(rng));
+        for (T& x : C_init) x = static_cast<T>(dist(rng));
+        std::vector<T> bias_col(N), bias_row(M);
+        for (T& x : bias_col) x = static_cast<T>(dist(rng));
+        for (T& x : bias_row) x = static_cast<T>(dist(rng));
+
+        for (int threads : thread_opts) {
+            const int axis_variants = (threads > 1) ? 2 : 1;
+            for (int axis_mode = 0; axis_mode < axis_variants; ++axis_mode) {
+                for (int oi = 0; oi < 5; ++oi) {
+                    for (int mi = 0; mi < 3; ++mi) {
+                        for (int si = 0; si < 2; ++si) {
+                            for (int bi = 0; bi < 2; ++bi) {
+                                const T* bias = (mi == 0)
+                                                    ? nullptr
+                                                    : ((mi == 1) ? bias_col.data()
+                                                                 : bias_row.data());
+                                const XK_EpilogueDesc<T> epi(ops[oi], bias, modes[mi],
+                                                             scales[si]);
+                                XK_WorkloadDesc wd(M, K, N, sizeof(T));
+                                wd.mode = XK_ExecMode::Manual;
+                                wd.manual_threads = threads;
+                                if (s.kc != 0) wd.manual_kc = s.kc;
+                                if (axis_mode == 1) wd.manual_axis = XK_ParallelAxis::AxisN;
+
+                                std::vector<T> C_unf = C_init;
+                                XK_gemm_blas(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                                             XK_Transpose::NoTrans, M, N, K,
+                                             T(1), A.data(), K, B.data(), N,
+                                             betas[bi], C_unf.data(), N, &wd);
+                                apply_epilogue_ref(C_unf, M, N, epi);
+
+                                std::vector<T> C_fus = C_init;
+                                int used = 0;
+                                XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                                              XK_Transpose::NoTrans, M, N, K,
+                                              T(1), A.data(), K, B.data(), N,
+                                              betas[bi], C_fus.data(), N, epi, &wd,
+                                              nullptr, nullptr, &used);
+                                XK_CHECK(used >= 1);
+
+                                double max_abs = 0.0;
+                                double max_rel = 0.0;
+                                for (size_t i = 0; i < M * N; ++i) {
+                                    const double diff = std::fabs(
+                                        static_cast<double>(C_fus[i]) -
+                                        static_cast<double>(C_unf[i]));
+                                    const double denom = std::max(
+                                        1.0, std::fabs(static_cast<double>(C_unf[i])));
+                                    max_abs = std::max(max_abs, diff);
+                                    max_rel = std::max(max_rel, diff / denom);
+                                }
+                                const double tol =
+                                    (ops[oi] == XK_EpilogueOp::Gelu ||
+                                     ops[oi] == XK_EpilogueOp::Silu)
+                                        ? tol_smooth
+                                        : tol_plain;
+                                worst_abs = std::max(worst_abs, max_abs);
+                                worst_rel = std::max(worst_rel, max_rel);
+                                if (!(max_abs <= tol && max_rel <= tol)) {
+                                    std::cerr << "[FAIL] fused epilogue " << label
+                                              << " M=" << M << " N=" << N
+                                              << " K=" << K
+                                              << " threads=" << threads
+                                              << " axisN=" << axis_mode
+                                              << " op=" << op_names[oi]
+                                              << " bias=" << mode_names[mi]
+                                              << " scale=" << scales[si]
+                                              << " beta=" << betas[bi]
+                                              << " max_abs=" << max_abs
+                                              << " max_rel=" << max_rel
+                                              << " tol=" << tol << "\n";
+                                    std::exit(EXIT_FAILURE);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::cout << "[OK] fused epilogue differential " << label
+              << " (worst max_abs=" << worst_abs
+              << ", worst max_rel=" << worst_rel << ")\n";
+}
+
+// A per-K-block epilogue bug would scale C 2^10 times instead of once.
+template <typename T>
+void test_fused_epilogue_single_application(const char* label) {
+    const size_t M = 37, N = 53, K = 600;
+    std::vector<T> A(M * K, T(1)), B(K * N, T(1)), C(M * N, T(0));
+    const XK_EpilogueDesc<T> epi(XK_EpilogueOp::Scale, nullptr,
+                                XK_BiasMode::None, T(2));
+    XK_WorkloadDesc wd(M, K, N, sizeof(T));
+    wd.mode = XK_ExecMode::Manual;
+    wd.manual_threads = 1;
+    wd.manual_kc = 64;  // 10 K-blocks
+    XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                  XK_Transpose::NoTrans, M, N, K, T(1), A.data(), K, B.data(), N,
+                  T(0), C.data(), N, epi, &wd);
+    for (size_t i = 0; i < M * N; ++i) {
+        XK_CHECK(std::fabs(static_cast<double>(C[i]) - 2.0 * static_cast<double>(K)) <= 1e-3);
+    }
+    std::cout << "[OK] fused epilogue applied exactly once on last K-block "
+              << label << "\n";
+}
+
+void test_fused_c_abi() {
+    const size_t M = 19, K = 23, N = 29;
+    std::vector<float> A(M * K), B(K * N), C(M * N, 0.0f), bias(N);
+    for (size_t i = 0; i < A.size(); ++i) A[i] = static_cast<float>((i % 13) - 6) * 0.125f;
+    for (size_t i = 0; i < B.size(); ++i) B[i] = static_cast<float>((i % 11) - 5) * 0.25f;
+    for (size_t i = 0; i < bias.size(); ++i) bias[i] = static_cast<float>((i % 7) - 3) * 0.5f;
+    int used = 0;
+
+    // Null bias with a non-NONE bias mode must fail with a negative code.
+    XK_CHECK(nvxk_sgemm_fused(A.data(), B.data(), C.data(), M, K, N,
+                              NVXK_EPI_RELU, nullptr, NVXK_BIAS_COL, 1.0f, 1,
+                              &used) < 0);
+    XK_CHECK(nvxk_last_error()[0] != '\0');
+
+    // Invalid enums must also fail.
+    XK_CHECK(nvxk_sgemm_fused(A.data(), B.data(), C.data(), M, K, N, 99,
+                              nullptr, NVXK_BIAS_NONE, 1.0f, 1,
+                              &used) == NVXK_ERR_INVALID_ARG);
+    XK_CHECK(nvxk_sgemm_fused(A.data(), B.data(), C.data(), M, K, N,
+                              NVXK_EPI_RELU, bias.data(), 99, 1.0f, 1,
+                              &used) == NVXK_ERR_INVALID_ARG);
+
+    // Happy path vs a double-precision reference.
+    XK_CHECK(nvxk_sgemm_fused(A.data(), B.data(), C.data(), M, K, N,
+                              NVXK_EPI_GELU, bias.data(), NVXK_BIAS_COL, 1.0f,
+                              1, &used) == NVXK_OK);
+    XK_CHECK(used >= 1);
+    for (size_t i = 0; i < M; ++i) {
+        for (size_t j = 0; j < N; ++j) {
+            double ref = 0.0;
+            for (size_t k = 0; k < K; ++k) {
+                ref += static_cast<double>(A[i * K + k]) * B[k * N + j];
+            }
+            ref = ref_activate_f64(ref + static_cast<double>(bias[j]), XK_EpilogueOp::Gelu);
+            XK_CHECK(std::fabs(static_cast<double>(C[i * N + j]) - ref) <= 5e-4);
+        }
+    }
+
+    // Double precision C ABI.
+    std::vector<double> Ad(M * K), Bd(K * N), Cd(M * N, 0.0), biasd(N);
+    for (size_t i = 0; i < Ad.size(); ++i) Ad[i] = static_cast<double>((i % 13) - 6) * 0.125;
+    for (size_t i = 0; i < Bd.size(); ++i) Bd[i] = static_cast<double>((i % 11) - 5) * 0.25;
+    for (size_t i = 0; i < biasd.size(); ++i) biasd[i] = static_cast<double>((i % 7) - 3) * 0.5;
+    XK_CHECK(nvxk_dgemm_fused(Ad.data(), Bd.data(), Cd.data(), M, K, N,
+                              NVXK_EPI_SILU, biasd.data(), NVXK_BIAS_COL, 1.0,
+                              1, &used) == NVXK_OK);
+    for (size_t i = 0; i < M; ++i) {
+        for (size_t j = 0; j < N; ++j) {
+            double ref = 0.0;
+            for (size_t k = 0; k < K; ++k) {
+                ref += Ad[i * K + k] * Bd[k * N + j];
+            }
+            ref = ref_activate_f64(ref + biasd[j], XK_EpilogueOp::Silu);
+            XK_CHECK(std::fabs(Cd[i * N + j] - ref) <= 1e-10);
+        }
+    }
+    XK_CHECK(nvxk_dgemm_fused(Ad.data(), Bd.data(), Cd.data(), M, K, N,
+                              NVXK_EPI_GELU, nullptr, NVXK_BIAS_ROW, 1.0, 1,
+                              &used) < 0);
+    std::cout << "[OK] fused C ABI (nvxk_sgemm_fused / nvxk_dgemm_fused)\n";
+}
+
+// Differential test for ColMajor: the logical (M x N) epilogue space is
+// transposed internally, so a Col bias must behave like a Row bias (and
+// vice versa). This would catch a broken bias-mode swap.
+template <typename T>
+void test_fused_epilogue_colmajor(const char* label, double tol) {
+    const size_t M = 23, N = 31, K = 100;
+    const size_t lda = M + 3, ldb = K + 2, ldc = M + 5;
+    std::mt19937 rng(42u);
+    std::uniform_real_distribution<double> dist(-0.5, 0.5);
+    std::vector<T> A(lda * K), B(ldb * N), C_init(ldc * N), C_fus(ldc * N);
+    for (T& x : A) x = static_cast<T>(dist(rng));
+    for (T& x : B) x = static_cast<T>(dist(rng));
+    for (T& x : C_init) x = static_cast<T>(dist(rng));
+    std::vector<T> bias_col(N), bias_row(M);
+    for (T& x : bias_col) x = static_cast<T>(dist(rng));
+    for (T& x : bias_row) x = static_cast<T>(dist(rng));
+
+    const T* biases[] = {nullptr, bias_col.data(), bias_row.data()};
+    const XK_BiasMode modes[] = {XK_BiasMode::None, XK_BiasMode::Col,
+                                 XK_BiasMode::Row};
+    for (int mi = 0; mi < 3; ++mi) {
+        const XK_EpilogueDesc<T> epi(XK_EpilogueOp::Gelu, biases[mi], modes[mi],
+                                     T(1.3));
+        C_fus = C_init;
+        XK_WorkloadDesc wd(M, K, N, sizeof(T));
+        wd.mode = XK_ExecMode::Manual;
+        wd.manual_threads = 4;
+        XK_gemm_fused(XK_Layout::ColMajor, XK_Transpose::NoTrans,
+                      XK_Transpose::NoTrans, M, N, K, T(1), A.data(), lda,
+                      B.data(), ldb, T(0.5), C_fus.data(), ldc, epi, &wd);
+        for (size_t j = 0; j < N; ++j) {
+            for (size_t i = 0; i < M; ++i) {
+                double ref = 0.0;
+                for (size_t k = 0; k < K; ++k) {
+                    ref += static_cast<double>(A[i + k * lda]) *
+                           static_cast<double>(B[k + j * ldb]);
+                }
+                ref += 0.5 * static_cast<double>(C_init[j * ldc + i]);
+                ref *= 1.3;
+                if (mi == 1) ref += static_cast<double>(bias_col[j]);
+                else if (mi == 2) ref += static_cast<double>(bias_row[i]);
+                ref = ref_activate_f64(ref, XK_EpilogueOp::Gelu);
+                XK_CHECK(std::fabs(static_cast<double>(C_fus[j * ldc + i]) - ref) <= tol);
+            }
+        }
+    }
+    std::cout << "[OK] fused epilogue ColMajor bias-swap " << label << "\n";
+}
+
+template <typename Fn>
+double bench_ms(Fn&& fn, int warmup, int reps) {
+    for (int i = 0; i < warmup; ++i) fn();
+    double best = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < reps; ++i) {
+        const auto t0 = std::chrono::steady_clock::now();
+        fn();
+        const auto t1 = std::chrono::steady_clock::now();
+        best = std::min(best,
+                        std::chrono::duration<double, std::milli>(t1 - t0).count());
+    }
+    return best;
+}
+
+void bench_fused_vs_unfused() {
+    struct Case { size_t M, N, K; XK_EpilogueOp op; const char* op_name; };
+    const Case cases[] = {
+        {512, 2048, 512, XK_EpilogueOp::Gelu, "GELU"},
+        {512, 2048, 512, XK_EpilogueOp::Silu, "SILU"},
+        {1024, 1024, 1024, XK_EpilogueOp::Relu, "RELU"}
+    };
+    std::mt19937 rng(7u);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    std::cout << "\n[fused-bench] Fused vs Unfused (unfused = GEMM + separate "
+                 "scalar bias/activation pass), f32, 4T\n";
+    for (const Case& c : cases) {
+        const size_t M = c.M, N = c.N, K = c.K;
+        const size_t ldc = N + 8;  // non-tight ldc: same general BLAS driver both sides
+        std::vector<float> A(M * K), B(K * N), bias(N);
+        std::vector<float> Cu(M * ldc, 0.0f), Cf(M * ldc, 0.0f);
+        for (float& x : A) x = dist(rng);
+        for (float& x : B) x = dist(rng);
+        for (float& x : bias) x = dist(rng);
+
+        const XK_EpilogueDesc<float> epi(c.op, bias.data(), XK_BiasMode::Col, 1.0f);
+        XK_WorkloadDesc wd(M, K, N, sizeof(float));
+        wd.mode = XK_ExecMode::Manual;
+        wd.manual_threads = 4;
+
+        const int reps = (M * N * K >= 1000000000ull) ? 5 : 8;
+        const double t_unfused = bench_ms([&]() {
+            XK_gemm_blas(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                         XK_Transpose::NoTrans, M, N, K, 1.0f, A.data(), K,
+                         B.data(), N, 0.0f, Cu.data(), ldc, &wd);
+            for (size_t i = 0; i < M; ++i) {
+                float* row = Cu.data() + i * ldc;
+                for (size_t j = 0; j < N; ++j) {
+                    row[j] = static_cast<float>(
+                        ref_activate_f64(static_cast<double>(row[j]) +
+                                             static_cast<double>(bias[j]), c.op));
+                }
+            }
+        }, 2, reps);
+        int used = 0;
+        const double t_fused = bench_ms([&]() {
+            XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                          XK_Transpose::NoTrans, M, N, K, 1.0f, A.data(), K,
+                          B.data(), N, 0.0f, Cf.data(), ldc, epi, &wd, nullptr,
+                          nullptr, &used);
+        }, 2, reps);
+
+        double max_diff = 0.0;
+        for (size_t i = 0; i < M; ++i) {
+            for (size_t j = 0; j < N; ++j) {
+                max_diff = std::max(max_diff,
+                                    std::fabs(static_cast<double>(Cu[i * ldc + j]) -
+                                              static_cast<double>(Cf[i * ldc + j])));
+            }
+        }
+        const double gflops = 2.0 * static_cast<double>(M) * static_cast<double>(N) *
+                              static_cast<double>(K);
+        const double gu = gflops / (t_unfused * 1e6);
+        const double gf = gflops / (t_fused * 1e6);
+        const double speedup = (t_unfused - t_fused) / t_unfused * 100.0;
+        std::cout << "  M=" << M << " N=" << N << " K=" << K
+                  << " op=" << c.op_name << " bias=COL threads=" << used << "\n"
+                  << "    unfused: " << t_unfused << " ms  (" << gu << " GFLOPS)\n"
+                  << "    fused  : " << t_fused << " ms  (" << gf << " GFLOPS)  speedup "
+                  << (speedup >= 0 ? "+" : "") << speedup << "%\n"
+                  << "    max_abs_diff(fused, unfused) = " << max_diff << "\n";
+        XK_CHECK(max_diff <= 5e-4);
+    }
+}
+
 int main() {
 #if defined(_OPENMP)
     omp_set_dynamic(0);
@@ -1208,6 +1578,17 @@ int main() {
     test_generalized_blas_gemm();
     test_c_abi_v3();
     test_randomized_stress();
+
+    // Fused epilogue (v5): differential, single-application, C ABI & bench
+    test_fused_epilogue<float>("f32", 1e-4, 5e-4);
+    test_fused_epilogue<double>("f64", 1e-10, 1e-10);
+    test_fused_epilogue_colmajor<float>("f32", 5e-4);
+    test_fused_epilogue_colmajor<double>("f64", 1e-10);
+    test_fused_epilogue_single_application<float>("f32");
+    test_fused_epilogue_single_application<double>("f64");
+    test_fused_c_abi();
+    bench_fused_vs_unfused();
+
     std::cout << "[PASS] All NVXK unit, differential, C ABI, and hardening tests succeeded.\n";
     return EXIT_SUCCESS;
 }

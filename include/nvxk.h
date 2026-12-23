@@ -40,6 +40,36 @@ enum class XK_ParallelAxis {
     AxisN = 3
 };
 
+// Fused epilogue descriptors (v5). Applied exactly once per C element, after
+// the final K-block, in this order:  v = v * scale + bias  ->  activation(v).
+enum class XK_EpilogueOp {
+    None = 0,
+    Relu = 1,
+    Gelu = 2,   // tanh approximation, same formula as the Highway backend
+    Silu = 3,
+    Scale = 4   // affine only (no nonlinearity)
+};
+
+enum class XK_BiasMode {
+    None = 0,
+    Col = 1,    // bias has N entries, broadcast down each column
+    Row = 2     // bias has M entries, broadcast across each row
+};
+
+template <typename T>
+struct XK_EpilogueDesc {
+    XK_EpilogueOp op;
+    const T* bias;
+    XK_BiasMode bias_mode;
+    T scale;
+
+    XK_EpilogueDesc(XK_EpilogueOp op_ = XK_EpilogueOp::None,
+                    const T* bias_ = nullptr,
+                    XK_BiasMode mode_ = XK_BiasMode::None,
+                    T scale_ = T(1))
+        : op(op_), bias(bias_), bias_mode(mode_), scale(scale_) {}
+};
+
 enum class XK_KernelKind {
     ScalarIkj = 0,
     Avx2Blis6x16 = 1,
@@ -274,6 +304,38 @@ XK_ExecutionPlan XK_gemm_blas(XK_Layout layout,
                               XK_Workspace* workspace = nullptr,
                               const XK_HardwareProfile* profile = nullptr,
                               int* actual_thread_count = nullptr);
+
+// Fused BLAS-style GEMM (v5): identical to XK_gemm_blas, then applies the
+// epilogue exactly once per C element after the final K-block:
+//   C = activation((alpha * op(A) * op(B) + beta * C) * scale + bias)
+// The epilogue is expressed in the caller's logical (M x N) C space for both
+// RowMajor and ColMajor layouts. bias may be null only when bias_mode is
+// XK_BiasMode::None.
+XK_ExecutionPlan XK_gemm_fused(XK_Layout layout,
+                               XK_Transpose trans_a,
+                               XK_Transpose trans_b,
+                               size_t M, size_t N, size_t K,
+                               float alpha, const float* A, size_t lda,
+                               const float* B, size_t ldb,
+                               float beta, float* C, size_t ldc,
+                               const XK_EpilogueDesc<float>& epilogue,
+                               const XK_WorkloadDesc* opts = nullptr,
+                               XK_Workspace* workspace = nullptr,
+                               const XK_HardwareProfile* profile = nullptr,
+                               int* actual_thread_count = nullptr);
+
+XK_ExecutionPlan XK_gemm_fused(XK_Layout layout,
+                               XK_Transpose trans_a,
+                               XK_Transpose trans_b,
+                               size_t M, size_t N, size_t K,
+                               double alpha, const double* A, size_t lda,
+                               const double* B, size_t ldb,
+                               double beta, double* C, size_t ldc,
+                               const XK_EpilogueDesc<double>& epilogue,
+                               const XK_WorkloadDesc* opts = nullptr,
+                               XK_Workspace* workspace = nullptr,
+                               const XK_HardwareProfile* profile = nullptr,
+                               int* actual_thread_count = nullptr);
 
 const char* XK_version_string();
 

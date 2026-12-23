@@ -46,6 +46,19 @@ extern "C" {
 #define NVXK_NON_UNIT  0
 #define NVXK_UNIT      1
 
+// Fused epilogue flags for nvxk_sgemm_fused / nvxk_dgemm_fused (v5).
+// Applied once per C element in this order:
+//   v = v * scale + bias   ->   activation(v)
+#define NVXK_EPI_NONE  0
+#define NVXK_EPI_RELU  1
+#define NVXK_EPI_GELU  2
+#define NVXK_EPI_SILU  3
+#define NVXK_EPI_SCALE 4
+
+#define NVXK_BIAS_NONE 0
+#define NVXK_BIAS_COL  1   // bias has N entries, broadcast down each column
+#define NVXK_BIAS_ROW  2   // bias has M entries, broadcast across each row
+
 // POD hardware capability snapshot for C/FFI callers (v3.0+)
 typedef struct nvxk_hw_info_t {
     int physical_cores;
@@ -111,6 +124,20 @@ NVXK_API int nvxk_dgemm_ex(int layout, int trans_a, int trans_b,
                            const double* B, size_t ldb,
                            double beta, double* C, size_t ldc,
                            int threads, int* out_threads_used);
+
+// Fused GEMM + epilogue (v5), RowMajor, C(MxN) = A(MxK) * B(KxN):
+//   C = activation((A * B) * scale + bias)
+// epilogue_op: NVXK_EPI_*, bias_mode: NVXK_BIAS_* (bias must be non-null when
+// bias_mode != NVXK_BIAS_NONE), threads <= 0 selects Auto planner mode.
+NVXK_API int nvxk_sgemm_fused(const float* A, const float* B, float* C,
+                              size_t M, size_t K, size_t N,
+                              int epilogue_op, const float* bias, int bias_mode,
+                              float scale, int threads, int* out_threads_used);
+
+NVXK_API int nvxk_dgemm_fused(const double* A, const double* B, double* C,
+                              size_t M, size_t K, size_t N,
+                              int epilogue_op, const double* bias, int bias_mode,
+                              double scale, int threads, int* out_threads_used);
 
 // Overflow-checked int32 -> int64 GEMM
 NVXK_API int nvxk_gemm_i32_i64(const int32_t* A, const int32_t* B, int64_t* C,

@@ -1,6 +1,7 @@
 #include <cassert>
 #include <nvxk/unified.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -270,6 +271,260 @@ void test_concurrency() {
     std::cout << "[OK] Concurrency & thread-safety test passed\n";
 }
 
+// ---------------------------------------------------------------------------
+// Chặng 3: Pre-LN Transformer encoder block end-to-end differential test.
+// The NVXK path is built exclusively from public primitives (GEMM via the
+// unified dispatcher, nvxk::simd::layernorm / softmax / gelu_approx); the
+// reference is a readable double-precision scalar implementation.
+// ---------------------------------------------------------------------------
+void test_transformer_encoder_block() {
+    const size_t S = 32, D = 64, H = 4, D_ff = 256, d_h = D / H;
+    const float ln_eps = 1e-5f;
+
+    std::mt19937 rng(2026);
+    std::uniform_real_distribution<float> dist(-0.2f, 0.2f);
+    auto make = [&](size_t n) {
+        std::vector<float> out(n);
+        for (float& e : out) e = dist(rng);
+        return out;
+    };
+
+    const std::vector<float> x = make(S * D);
+    const std::vector<float> g1 = make(D), b1n = make(D);
+    const std::vector<float> wqkv = make(D * 3 * D), bqkv = make(3 * D);
+    const std::vector<float> wo = make(D * D), bo = make(D);
+    const std::vector<float> g2 = make(D), b2n = make(D);
+    const std::vector<float> w1 = make(D * D_ff), b1 = make(D_ff);
+    const std::vector<float> w2 = make(D_ff * D), b2 = make(D);
+
+    // ---- NVXK path (row-wise LN/softmax are serial per row; the GEMMs use
+    //      the requested thread count via RuntimeConfig::max_threads) --------
+    auto run_nvxk = [&](int threads) {
+        nvxk::RuntimeConfig cfg;
+        cfg.max_threads = threads;
+        XK_Workspace ws(64 * 1024 * 1024);
+
+        auto gemm = [&](XK_Transpose tb, size_t M, size_t N, size_t K,
+                        float alpha, const float* A, size_t lda,
+                        const float* B, size_t ldb, float beta, float* C,
+                        size_t ldc) {
+            nvxk::dispatch::gemm_f32(XK_Layout::RowMajor, XK_Transpose::NoTrans,
+                                    tb, M, N, K, alpha, A, lda, B, ldb, beta,
+                                    C, ldc, &cfg, &ws);
+        };
+
+        std::vector<float> xn(S * D), qkv(S * 3 * D);
+        std::vector<float> q(H * S * d_h), k(H * S * d_h), v(H * S * d_h);
+        std::vector<float> sc(H * S * S), pr(H * S * S), ctx(S * D);
+        std::vector<float> h1(S * D), ffn(S * D_ff), out(S * D);
+
+        for (size_t r = 0; r < S; ++r) {
+            nvxk::simd::layernorm(x.data() + r * D, xn.data() + r * D, D,
+                                  ln_eps, g1.data(), b1n.data(),
+                                  nvxk::BackendKind::Auto);
+        }
+        gemm(XK_Transpose::NoTrans, S, 3 * D, D, 1.0f, xn.data(), D,
+             wqkv.data(), 3 * D, 0.0f, qkv.data(), 3 * D);
+        for (size_t r = 0; r < S; ++r) {
+            for (size_t j = 0; j < 3 * D; ++j) qkv[r * 3 * D + j] += bqkv[j];
+        }
+        for (size_t h = 0; h < H; ++h) {
+            for (size_t r = 0; r < S; ++r) {
+                for (size_t j = 0; j < d_h; ++j) {
+                    const size_t src = r * 3 * D + h * d_h + j;
+                    const size_t dst = (h * S + r) * d_h + j;
+                    q[dst] = qkv[src];
+                    k[dst] = qkv[src + D];
+                    v[dst] = qkv[src + 2 * D];
+                }
+            }
+        }
+        const float scale = 1.0f / std::sqrt(static_cast<float>(d_h));
+        for (size_t h = 0; h < H; ++h) {
+            gemm(XK_Transpose::Trans, S, S, d_h, scale, q.data() + h * S * d_h,
+                 d_h, k.data() + h * S * d_h, d_h, 0.0f,
+                 sc.data() + h * S * S, S);
+        }
+        for (size_t r = 0; r < H * S; ++r) {
+            nvxk::simd::softmax(sc.data() + r * S, pr.data() + r * S, S,
+                                nvxk::BackendKind::Auto);
+        }
+        for (size_t h = 0; h < H; ++h) {
+            gemm(XK_Transpose::NoTrans, S, d_h, S, 1.0f,
+                 pr.data() + h * S * S, S, v.data() + h * S * d_h, d_h, 0.0f,
+                 ctx.data() + h * d_h, D);
+        }
+        std::copy(x.begin(), x.end(), h1.begin());
+        gemm(XK_Transpose::NoTrans, S, D, D, 1.0f, ctx.data(), D, wo.data(),
+             D, 1.0f, h1.data(), D);
+        for (size_t r = 0; r < S; ++r) {
+            for (size_t j = 0; j < D; ++j) h1[r * D + j] += bo[j];
+        }
+        for (size_t r = 0; r < S; ++r) {
+            nvxk::simd::layernorm(h1.data() + r * D, xn.data() + r * D, D,
+                                  ln_eps, g2.data(), b2n.data(),
+                                  nvxk::BackendKind::Auto);
+        }
+        gemm(XK_Transpose::NoTrans, S, D_ff, D, 1.0f, xn.data(), D, w1.data(),
+             D_ff, 0.0f, ffn.data(), D_ff);
+        for (size_t r = 0; r < S; ++r) {
+            for (size_t j = 0; j < D_ff; ++j) ffn[r * D_ff + j] += b1[j];
+        }
+        nvxk::simd::gelu_approx(ffn.data(), ffn.data(), S * D_ff,
+                                nvxk::BackendKind::Auto);
+        std::copy(h1.begin(), h1.end(), out.begin());
+        gemm(XK_Transpose::NoTrans, S, D, D_ff, 1.0f, ffn.data(), D_ff,
+             w2.data(), D, 1.0f, out.data(), D);
+        for (size_t r = 0; r < S; ++r) {
+            for (size_t j = 0; j < D; ++j) out[r * D + j] += b2[j];
+        }
+        return out;
+    };
+
+    // ---- Double-precision scalar reference --------------------------------
+    auto to_d = [](const std::vector<float>& src) {
+        return std::vector<double>(src.begin(), src.end());
+    };
+    auto gemm_ref = [](size_t M, size_t N, size_t K, double alpha,
+                       const double* A, size_t lda, const double* B,
+                       size_t ldb, bool trans_b, double beta, double* C,
+                       size_t ldc) {
+        for (size_t i = 0; i < M; ++i) {
+            for (size_t j = 0; j < N; ++j) {
+                double acc = 0.0;
+                for (size_t t = 0; t < K; ++t) {
+                    acc += A[i * lda + t] *
+                           (trans_b ? B[j * ldb + t] : B[t * ldb + j]);
+                }
+                double& c = C[i * ldc + j];
+                c = (beta == 0.0) ? alpha * acc : alpha * acc + beta * c;
+            }
+        }
+    };
+    auto ln_ref = [&](const double* src, double* dst, const double* gamma,
+                      const double* beta) {
+        double mean = 0.0;
+        for (size_t i = 0; i < D; ++i) mean += src[i];
+        mean /= static_cast<double>(D);
+        double var = 0.0;
+        for (size_t i = 0; i < D; ++i) {
+            const double d = src[i] - mean;
+            var += d * d;
+        }
+        var /= static_cast<double>(D);
+        const double inv = 1.0 / std::sqrt(var + static_cast<double>(ln_eps));
+        for (size_t i = 0; i < D; ++i) {
+            dst[i] = (src[i] - mean) * inv * gamma[i] + beta[i];
+        }
+    };
+    auto sm_ref = [](const double* src, double* dst, size_t n) {
+        double m = src[0];
+        for (size_t i = 1; i < n; ++i) m = std::max(m, src[i]);
+        double sum = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            dst[i] = std::exp(src[i] - m);
+            sum += dst[i];
+        }
+        for (size_t i = 0; i < n; ++i) dst[i] /= sum;
+    };
+    auto gelu_ref = [](double val) {
+        const double kSqrt2OverPi = 0.7978845608028654;
+        const double inner = kSqrt2OverPi * (val + 0.044715 * val * val * val);
+        return 0.5 * val * (1.0 + std::tanh(inner));
+    };
+
+    const std::vector<double> xd = to_d(x);
+    const std::vector<double> g1d = to_d(g1), b1nd = to_d(b1n);
+    const std::vector<double> wqkvd = to_d(wqkv), bqkvd = to_d(bqkv);
+    const std::vector<double> wod = to_d(wo), bod = to_d(bo);
+    const std::vector<double> g2d = to_d(g2), b2nd = to_d(b2n);
+    const std::vector<double> w1d = to_d(w1), b1d = to_d(b1);
+    const std::vector<double> w2d = to_d(w2), b2d = to_d(b2);
+
+    std::vector<double> xn(S * D), qkvd(S * 3 * D);
+    std::vector<double> qd(H * S * d_h), kd(H * S * d_h), vd(H * S * d_h);
+    std::vector<double> scd(H * S * S), prd(H * S * S), ctxd(S * D, 0.0);
+    std::vector<double> h1d(S * D), ffd(S * D_ff), outd(S * D);
+
+    for (size_t r = 0; r < S; ++r) {
+        ln_ref(xd.data() + r * D, xn.data() + r * D, g1d.data(), b1nd.data());
+    }
+    gemm_ref(S, 3 * D, D, 1.0, xn.data(), D, wqkvd.data(), 3 * D, false,
+             0.0, qkvd.data(), 3 * D);
+    for (size_t r = 0; r < S; ++r) {
+        for (size_t j = 0; j < 3 * D; ++j) qkvd[r * 3 * D + j] += bqkvd[j];
+    }
+    for (size_t h = 0; h < H; ++h) {
+        for (size_t r = 0; r < S; ++r) {
+            for (size_t j = 0; j < d_h; ++j) {
+                const size_t src = r * 3 * D + h * d_h + j;
+                const size_t dst = (h * S + r) * d_h + j;
+                qd[dst] = qkvd[src];
+                kd[dst] = qkvd[src + D];
+                vd[dst] = qkvd[src + 2 * D];
+            }
+        }
+    }
+    const double scale_d = 1.0 / std::sqrt(static_cast<double>(d_h));
+    for (size_t h = 0; h < H; ++h) {
+        gemm_ref(S, S, d_h, scale_d, qd.data() + h * S * d_h, d_h,
+                 kd.data() + h * S * d_h, d_h, true, 0.0,
+                 scd.data() + h * S * S, S);
+    }
+    for (size_t r = 0; r < H * S; ++r) {
+        sm_ref(scd.data() + r * S, prd.data() + r * S, S);
+    }
+    for (size_t h = 0; h < H; ++h) {
+        gemm_ref(S, d_h, S, 1.0, prd.data() + h * S * S, S,
+                 vd.data() + h * S * d_h, d_h, false, 0.0,
+                 ctxd.data() + h * d_h, D);
+    }
+    h1d = xd;
+    gemm_ref(S, D, D, 1.0, ctxd.data(), D, wod.data(), D, false, 1.0,
+             h1d.data(), D);
+    for (size_t r = 0; r < S; ++r) {
+        for (size_t j = 0; j < D; ++j) h1d[r * D + j] += bod[j];
+    }
+    for (size_t r = 0; r < S; ++r) {
+        ln_ref(h1d.data() + r * D, xn.data() + r * D, g2d.data(), b2nd.data());
+    }
+    gemm_ref(S, D_ff, D, 1.0, xn.data(), D, w1d.data(), D_ff, false, 0.0,
+             ffd.data(), D_ff);
+    for (size_t i = 0; i < S * D_ff; ++i) {
+        ffd[i] = gelu_ref(ffd[i] + b1d[i % D_ff]);
+    }
+    outd = h1d;
+    gemm_ref(S, D, D_ff, 1.0, ffd.data(), D_ff, w2d.data(), D, false, 1.0,
+             outd.data(), D);
+    for (size_t r = 0; r < S; ++r) {
+        for (size_t j = 0; j < D; ++j) outd[r * D + j] += b2d[j];
+    }
+
+    // ---- Differential check (works in Release: no assert()) --------------
+    for (int threads : {1, 4}) {
+        const std::vector<float> got = run_nvxk(threads);
+        double max_abs_err = 0.0;
+        bool finite = true;
+        for (size_t i = 0; i < got.size(); ++i) {
+            if (!std::isfinite(got[i])) finite = false;
+            max_abs_err = std::max(
+                max_abs_err, std::fabs(static_cast<double>(got[i]) - outd[i]));
+        }
+        const char* finite_msg = (threads == 1)
+            ? "transformer block threads=1: no NaN/Inf"
+            : "transformer block threads=4: no NaN/Inf";
+        const char* tol_msg = (threads == 1)
+            ? "transformer block threads=1: max_abs_err <= 2e-4"
+            : "transformer block threads=4: max_abs_err <= 2e-4";
+        expect_true(finite, finite_msg);
+        expect_true(max_abs_err <= 2e-4, tol_msg);
+        std::cout << "[INFO] Transformer block threads=" << threads
+                  << " max_abs_err=" << max_abs_err << "\n";
+    }
+    std::cout << "[OK] Transformer encoder block (Pre-LN, S=32, D=64, H=4, D_ff=256) "
+                 "NVXK vs scalar reference\n";
+}
+
 }  // namespace
 
 int main() {
@@ -277,6 +532,7 @@ int main() {
     test_highway_simd_v5_equivalence();
     test_blas_and_dispatcher();
     test_concurrency();
+    test_transformer_encoder_block();
     if (g_failures > 0) {
         std::cerr << "[FAIL] Total failures: " << g_failures << "\n";
         return 1;

@@ -128,6 +128,169 @@ static XK_TARGET_AVX2 void vector_add_avx2_f64_impl(
 }
 
 // ============================================================================
+// Fused Epilogue (bias + activation) on a C tile
+// ============================================================================
+// Vectorized exp(x) via range reduction + Cephes polynomial (~2 ulp f32).
+static XK_TARGET_AVX2_FMA inline __m256 exp256_ps(__m256 x) {
+    x = _mm256_min_ps(_mm256_max_ps(x, _mm256_set1_ps(-88.0f)),
+                      _mm256_set1_ps(88.0f));
+    const __m256 fx = _mm256_floor_ps(
+        _mm256_fmadd_ps(x, _mm256_set1_ps(1.44269504088896341f),
+                        _mm256_set1_ps(0.5f)));
+    const __m256 r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(0.6931471805599453f), x);
+    __m256 y = _mm256_set1_ps(1.9875691500e-4f);
+    y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(1.3981999507e-3f));
+    y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(8.3334519073e-3f));
+    y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(4.1665795894e-2f));
+    y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(1.6666665459e-1f));
+    y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(5.0000001201e-1f));
+    y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(1.0f));
+    y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(1.0f));
+    const __m256i e = _mm256_cvtps_epi32(fx);
+    const __m256 pow2 = _mm256_castsi256_ps(
+        _mm256_slli_epi32(_mm256_add_epi32(e, _mm256_set1_epi32(127)), 23));
+    return _mm256_mul_ps(y, pow2);
+}
+
+// tanh(x) = sign(x) * (2 / (1 + exp(-2|x|)) - 1), stable for |x| large.
+static XK_TARGET_AVX2_FMA inline __m256 tanh256_ps(__m256 x) {
+    const __m256 ax = _mm256_andnot_ps(_mm256_set1_ps(-0.0f), x);
+    const __m256 e = exp256_ps(_mm256_mul_ps(_mm256_set1_ps(-2.0f), ax));
+    const __m256 t = _mm256_sub_ps(
+        _mm256_div_ps(_mm256_set1_ps(2.0f), _mm256_add_ps(_mm256_set1_ps(1.0f), e)),
+        _mm256_set1_ps(1.0f));
+    return _mm256_or_ps(t, _mm256_and_ps(x, _mm256_set1_ps(-0.0f)));
+}
+
+static XK_TARGET_AVX2_FMA inline __m256 epilogue_act_avx2_f32(__m256 v,
+                                                             XK_EpilogueOp op) {
+    switch (op) {
+        case XK_EpilogueOp::Relu:
+            return _mm256_max_ps(v, _mm256_setzero_ps());
+        case XK_EpilogueOp::Gelu: {
+            // Same tanh approximation as the Highway backend.
+            const __m256 v3 = _mm256_mul_ps(_mm256_mul_ps(v, v), v);
+            const __m256 inner = _mm256_mul_ps(
+                _mm256_set1_ps(0.7978845608028654f),
+                _mm256_fmadd_ps(_mm256_set1_ps(0.044715f), v3, v));
+            return _mm256_mul_ps(
+                _mm256_mul_ps(_mm256_set1_ps(0.5f), v),
+                _mm256_add_ps(_mm256_set1_ps(1.0f), tanh256_ps(inner)));
+        }
+        case XK_EpilogueOp::Silu: {
+            const __m256 e = exp256_ps(_mm256_sub_ps(_mm256_setzero_ps(), v));
+            return _mm256_div_ps(v, _mm256_add_ps(_mm256_set1_ps(1.0f), e));
+        }
+        default:
+            return v;
+    }
+}
+
+static XK_TARGET_AVX2_FMA void apply_epilogue_tile_avx2_f32(
+    float* C, size_t ldc, size_t rows, size_t cols,
+    const XK_EpilogueDesc<float>& epi, size_t row0, size_t col0) {
+    const __m256 vscale = _mm256_set1_ps(epi.scale);
+    for (size_t r = 0; r < rows; ++r) {
+        float* row = C + r * ldc;
+        const __m256 vbrow = _mm256_set1_ps(
+            epi.bias_mode == XK_BiasMode::Row ? epi.bias[row0 + r] : 0.0f);
+        size_t j = 0;
+        if (epi.bias_mode == XK_BiasMode::Col) {
+            for (; j + 7 < cols; j += 8) {
+                const __m256 v = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(row + j), vscale,
+                    _mm256_loadu_ps(epi.bias + col0 + j));
+                _mm256_storeu_ps(row + j, epilogue_act_avx2_f32(v, epi.op));
+            }
+        } else if (epi.bias_mode == XK_BiasMode::Row) {
+            for (; j + 7 < cols; j += 8) {
+                const __m256 v = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(row + j), vscale, vbrow);
+                _mm256_storeu_ps(row + j, epilogue_act_avx2_f32(v, epi.op));
+            }
+        } else {
+            for (; j + 7 < cols; j += 8) {
+                const __m256 v = _mm256_mul_ps(_mm256_loadu_ps(row + j), vscale);
+                _mm256_storeu_ps(row + j, epilogue_act_avx2_f32(v, epi.op));
+            }
+        }
+        for (; j < cols; ++j) {
+            float v = row[j] * epi.scale;
+            if (epi.bias_mode == XK_BiasMode::Col) v += epi.bias[col0 + j];
+            else if (epi.bias_mode == XK_BiasMode::Row) v += epi.bias[row0 + r];
+            row[j] = epilogue_activate<float>(v, epi.op);
+        }
+    }
+}
+
+static XK_TARGET_AVX2_FMA void apply_epilogue_tile_avx2_f64(
+    double* C, size_t ldc, size_t rows, size_t cols,
+    const XK_EpilogueDesc<double>& epi, size_t row0, size_t col0) {
+    const __m256d vscale = _mm256_set1_pd(epi.scale);
+    const __m256d vzero = _mm256_setzero_pd();
+    for (size_t r = 0; r < rows; ++r) {
+        double* row = C + r * ldc;
+        const double brow =
+            (epi.bias_mode == XK_BiasMode::Row) ? epi.bias[row0 + r] : 0.0;
+        const __m256d vbrow = _mm256_set1_pd(brow);
+        size_t j = 0;
+        if (epi.bias_mode == XK_BiasMode::Col) {
+            for (; j + 3 < cols; j += 4) {
+                _mm256_storeu_pd(
+                    row + j,
+                    _mm256_fmadd_pd(_mm256_loadu_pd(row + j), vscale,
+                                    _mm256_loadu_pd(epi.bias + col0 + j)));
+            }
+        } else if (epi.bias_mode == XK_BiasMode::Row) {
+            for (; j + 3 < cols; j += 4) {
+                _mm256_storeu_pd(
+                    row + j,
+                    _mm256_fmadd_pd(_mm256_loadu_pd(row + j), vscale, vbrow));
+            }
+        } else {
+            for (; j + 3 < cols; j += 4) {
+                _mm256_storeu_pd(
+                    row + j,
+                    _mm256_mul_pd(_mm256_loadu_pd(row + j), vscale));
+            }
+        }
+        for (; j < cols; ++j) {
+            double v = row[j] * epi.scale;
+            if (epi.bias_mode == XK_BiasMode::Col) v += epi.bias[col0 + j];
+            else if (epi.bias_mode == XK_BiasMode::Row) v += brow;
+            row[j] = v;
+        }
+        switch (epi.op) {
+            case XK_EpilogueOp::Relu:
+                j = 0;
+                for (; j + 3 < cols; j += 4) {
+                    _mm256_storeu_pd(
+                        row + j,
+                        _mm256_max_pd(_mm256_loadu_pd(row + j), vzero));
+                }
+                for (; j < cols; ++j) row[j] = row[j] > 0.0 ? row[j] : 0.0;
+                break;
+            case XK_EpilogueOp::Gelu:
+                for (size_t jj = 0; jj < cols; ++jj) {
+                    const double v = row[jj];
+                    row[jj] = 0.5 * v *
+                              (1.0 + std::tanh(0.7978845608028654 *
+                                               (v + 0.044715 * v * v * v)));
+                }
+                break;
+            case XK_EpilogueOp::Silu:
+                for (size_t jj = 0; jj < cols; ++jj) {
+                    row[jj] = row[jj] / (1.0 + std::exp(-row[jj]));
+                }
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+
+// ============================================================================
 // SIMD-Accelerated Panel Packing (f32)
 // ============================================================================
 static XK_TARGET_AVX2_FMA void pack_a_panel_6_f32(
@@ -914,6 +1077,27 @@ static XK_TARGET_AVX2_FMA void dispatch_micro_6x16_f32(
     }
 }
 
+// FUSED is a compile-time switch so the unfused path keeps the exact original
+// code (no branch added anywhere, including after the microkernel).
+template <bool FUSED>
+static XK_TARGET_AVX2_FMA inline void dispatch_micro_6x16_f32_epi(
+    size_t kc, bool init_c,
+    const float* XK_RESTRICT A_packed,
+    const float* XK_RESTRICT B_packed,
+    float* XK_RESTRICT C, size_t ldc,
+    size_t mr, size_t nr, bool use_asm_kernel,
+    const XK_EpilogueDesc<float>* epi, size_t row0, size_t col0, bool last_k) {
+    dispatch_micro_6x16_f32(kc, init_c, A_packed, B_packed, C, ldc, mr, nr,
+                            use_asm_kernel);
+    if constexpr (FUSED) {
+        if (last_k) {
+            apply_epilogue_tile_avx2_f32(C, ldc, mr, nr, *epi, row0, col0);
+        }
+    } else {
+        (void)epi; (void)row0; (void)col0; (void)last_k;
+    }
+}
+
 static XK_TARGET_AVX2_FMA void gemm_avx2_blis_f32_impl(
     const float* A, const float* B, float* C,
     size_t M, size_t K, size_t N,
@@ -1592,6 +1776,27 @@ static inline XK_TARGET_AVX2_FMA void dispatch_micro_6x8_f64(
     }
 }
 
+// FUSED is a compile-time switch so the unfused path keeps the exact original
+// code (no branch added anywhere, including after the microkernel).
+template <bool FUSED>
+static XK_TARGET_AVX2_FMA inline void dispatch_micro_6x8_f64_epi(
+    size_t kc, bool init_c,
+    const double* XK_RESTRICT A_packed,
+    const double* XK_RESTRICT B_packed,
+    double* XK_RESTRICT C, size_t ldc,
+    size_t mr, size_t nr, bool use_asm_kernel,
+    const XK_EpilogueDesc<double>* epi, size_t row0, size_t col0, bool last_k) {
+    dispatch_micro_6x8_f64(kc, init_c, A_packed, B_packed, C, ldc, mr, nr,
+                           use_asm_kernel);
+    if constexpr (FUSED) {
+        if (last_k) {
+            apply_epilogue_tile_avx2_f64(C, ldc, mr, nr, *epi, row0, col0);
+        }
+    } else {
+        (void)epi; (void)row0; (void)col0; (void)last_k;
+    }
+}
+
 
 static XK_TARGET_AVX2_FMA void gemm_avx2_blis_f64_impl(
     const double* A, const double* B, double* C,
@@ -2016,6 +2221,7 @@ static XK_TARGET_AVX2_FMA void pack_b_slab_16_strided_f32(
     }
 }
 
+template <bool FUSED>
 static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f32_impl(
     XK_Transpose trans_a, XK_Transpose trans_b,
     size_t M, size_t N, size_t K,
@@ -2025,7 +2231,8 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f32_impl(
     size_t MC, size_t KC, size_t NC,
     int thread_count, XK_ParallelAxis axis,
     XK_Workspace& ws, int* actual_thread_count,
-    bool use_asm_kernel) {
+    bool use_asm_kernel,
+    const XK_EpilogueDesc<float>* epi) {
     const size_t rsa = (trans_a == XK_Transpose::NoTrans) ? lda : 1;
     const size_t csa = (trans_a == XK_Transpose::NoTrans) ? 1 : lda;
     const size_t rsb = (trans_b == XK_Transpose::NoTrans) ? ldb : 1;
@@ -2099,6 +2306,7 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f32_impl(
                         for (size_t pc = 0; pc < K; pc += KC) {
                             const size_t kc = std::min(KC, K - pc);
                             const bool init_c = (pc == 0 && beta == 0.0f);
+                            const bool last_k = (pc + kc >= K);
 
                             for (size_t jr_idx = j_start; jr_idx < j_end; ++jr_idx) {
                                 const size_t jr = jr_idx * 16;
@@ -2120,9 +2328,11 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f32_impl(
                                     const float* b_slab = b_packed_ptr + jr * kc_cap;
                                     for (size_t ir = 0; ir < mc; ir += 6) {
                                         const size_t mr = std::min(static_cast<size_t>(6), mc - ir);
-                                        dispatch_micro_6x16_f32(kc, init_c, a_packed_ptr + ir * kc,
-                                                                b_slab, &C[(ic + ir) * ldc + (jc + jr)], ldc,
-                                                                mr, nr, use_asm_kernel);
+                                        dispatch_micro_6x16_f32_epi<FUSED>(
+                                            kc, init_c, a_packed_ptr + ir * kc, b_slab,
+                                            &C[(ic + ir) * ldc + (jc + jr)], ldc,
+                                            mr, nr, use_asm_kernel, epi,
+                                            ic + ir, jc + jr, last_k);
                                     }
                                 }
                             }
@@ -2157,6 +2367,7 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f32_impl(
                 for (size_t pc = 0; pc < K; pc += KC, ++tile_idx) {
                     const size_t kc = std::min(KC, K - pc);
                     const bool init_c = (pc == 0 && beta == 0.0f);
+                    const bool last_k = (pc + kc >= K);
                     float* const b_cur = use_double_buf
                         ? (b_packed_ptr + (tile_idx & 1U) * b_slot_elems)
                         : b_packed_ptr;
@@ -2181,9 +2392,11 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f32_impl(
                             const float* b_slab = b_cur + jr * kc;
                             for (size_t ir = 0; ir < mc; ir += 6) {
                                 const size_t mr = std::min(static_cast<size_t>(6), mc - ir);
-                                dispatch_micro_6x16_f32(kc, init_c, a_packed_ptr + ir * kc,
-                                                        b_slab, &C[(ic + ir) * ldc + (jc + jr)], ldc,
-                                                        mr, nr, use_asm_kernel);
+                                dispatch_micro_6x16_f32_epi<FUSED>(
+                                    kc, init_c, a_packed_ptr + ir * kc, b_slab,
+                                    &C[(ic + ir) * ldc + (jc + jr)], ldc,
+                                    mr, nr, use_asm_kernel, epi,
+                                    ic + ir, jc + jr, last_k);
                             }
                         }
                     }
@@ -2203,6 +2416,7 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f32_impl(
         for (size_t pc = 0; pc < K; pc += KC) {
             const size_t kc = std::min(KC, K - pc);
             const bool init_c = (pc == 0 && beta == 0.0f);
+            const bool last_k = (pc + kc >= K);
             for (size_t jr = 0; jr < nc; jr += 16) {
                 const size_t nr = std::min(static_cast<size_t>(16), nc - jr);
                 pack_b_slab_16_strided_f32(kc, nr, B + pc * rsb + (jc + jr) * csb,
@@ -2220,9 +2434,11 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f32_impl(
                     const float* b_slab = b_packed_ptr + jr * kc;
                     for (size_t ir = 0; ir < mc; ir += 6) {
                         const size_t mr = std::min(static_cast<size_t>(6), mc - ir);
-                        dispatch_micro_6x16_f32(kc, init_c, a_packed_ptr + ir * kc,
-                                                b_slab, &C[(ic + ir) * ldc + (jc + jr)], ldc,
-                                                mr, nr, use_asm_kernel);
+                        dispatch_micro_6x16_f32_epi<FUSED>(
+                            kc, init_c, a_packed_ptr + ir * kc, b_slab,
+                            &C[(ic + ir) * ldc + (jc + jr)], ldc,
+                            mr, nr, use_asm_kernel, epi,
+                            ic + ir, jc + jr, last_k);
                     }
                 }
             }
@@ -2297,6 +2513,7 @@ static XK_TARGET_AVX2_FMA void pack_b_slab_8_strided_f64(
     }
 }
 
+template <bool FUSED>
 static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f64_impl(
     XK_Transpose trans_a, XK_Transpose trans_b,
     size_t M, size_t N, size_t K,
@@ -2306,7 +2523,8 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f64_impl(
     size_t MC, size_t KC, size_t NC,
     int thread_count, XK_ParallelAxis axis,
     XK_Workspace& ws, int* actual_thread_count,
-    bool use_asm_kernel) {
+    bool use_asm_kernel,
+    const XK_EpilogueDesc<double>* epi) {
     const size_t rsa = (trans_a == XK_Transpose::NoTrans) ? lda : 1;
     const size_t csa = (trans_a == XK_Transpose::NoTrans) ? 1 : lda;
     const size_t rsb = (trans_b == XK_Transpose::NoTrans) ? ldb : 1;
@@ -2379,6 +2597,7 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f64_impl(
                         for (size_t pc = 0; pc < K; pc += KC) {
                             const size_t kc = std::min(KC, K - pc);
                             const bool init_c = (pc == 0 && beta == 0.0);
+                            const bool last_k = (pc + kc >= K);
 
                             for (size_t jr_idx = j_start; jr_idx < j_end; ++jr_idx) {
                                 const size_t jr = jr_idx * 8;
@@ -2400,9 +2619,11 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f64_impl(
                                     const double* b_slab = b_packed_ptr + jr * kc_cap;
                                     for (size_t ir = 0; ir < mc; ir += 6) {
                                         const size_t mr = std::min(static_cast<size_t>(6), mc - ir);
-                                        dispatch_micro_6x8_f64(kc, init_c, a_packed_ptr + ir * kc,
-                                                               b_slab, &C[(ic + ir) * ldc + (jc + jr)], ldc,
-                                                               mr, nr, use_asm_kernel);
+                                        dispatch_micro_6x8_f64_epi<FUSED>(
+                                            kc, init_c, a_packed_ptr + ir * kc, b_slab,
+                                            &C[(ic + ir) * ldc + (jc + jr)], ldc,
+                                            mr, nr, use_asm_kernel, epi,
+                                            ic + ir, jc + jr, last_k);
                                     }
                                 }
                             }
@@ -2437,6 +2658,7 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f64_impl(
                 for (size_t pc = 0; pc < K; pc += KC, ++tile_idx) {
                     const size_t kc = std::min(KC, K - pc);
                     const bool init_c = (pc == 0 && beta == 0.0);
+                    const bool last_k = (pc + kc >= K);
                     double* const b_cur = use_double_buf
                         ? (b_packed_ptr + (tile_idx & 1U) * b_slot_elems)
                         : b_packed_ptr;
@@ -2461,9 +2683,11 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f64_impl(
                             const double* b_slab = b_cur + jr * kc;
                             for (size_t ir = 0; ir < mc; ir += 6) {
                                 const size_t mr = std::min(static_cast<size_t>(6), mc - ir);
-                                dispatch_micro_6x8_f64(kc, init_c, a_packed_ptr + ir * kc,
-                                                       b_slab, &C[(ic + ir) * ldc + (jc + jr)], ldc,
-                                                       mr, nr, use_asm_kernel);
+                                dispatch_micro_6x8_f64_epi<FUSED>(
+                                    kc, init_c, a_packed_ptr + ir * kc, b_slab,
+                                    &C[(ic + ir) * ldc + (jc + jr)], ldc,
+                                    mr, nr, use_asm_kernel, epi,
+                                    ic + ir, jc + jr, last_k);
                             }
                         }
                     }
@@ -2483,6 +2707,7 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f64_impl(
         for (size_t pc = 0; pc < K; pc += KC) {
             const size_t kc = std::min(KC, K - pc);
             const bool init_c = (pc == 0 && beta == 0.0);
+            const bool last_k = (pc + kc >= K);
             for (size_t jr = 0; jr < nc; jr += 8) {
                 const size_t nr = std::min(static_cast<size_t>(8), nc - jr);
                 pack_b_slab_8_strided_f64(kc, nr, B + pc * rsb + (jc + jr) * csb,
@@ -2500,9 +2725,11 @@ static XK_TARGET_AVX2_FMA void gemm_avx2_blis_blas_f64_impl(
                     const double* b_slab = b_packed_ptr + jr * kc;
                     for (size_t ir = 0; ir < mc; ir += 6) {
                         const size_t mr = std::min(static_cast<size_t>(6), mc - ir);
-                        dispatch_micro_6x8_f64(kc, init_c, a_packed_ptr + ir * kc,
-                                               b_slab, &C[(ic + ir) * ldc + (jc + jr)], ldc,
-                                               mr, nr, use_asm_kernel);
+                        dispatch_micro_6x8_f64_epi<FUSED>(
+                            kc, init_c, a_packed_ptr + ir * kc, b_slab,
+                            &C[(ic + ir) * ldc + (jc + jr)], ldc,
+                            mr, nr, use_asm_kernel, epi,
+                            ic + ir, jc + jr, last_k);
                     }
                 }
             }
@@ -2852,20 +3079,30 @@ void gemm_avx2_blis_blas_f32(XK_Transpose trans_a, XK_Transpose trans_b,
                              size_t MC, size_t KC, size_t NC,
                              int thread_count, XK_ParallelAxis axis,
                              XK_Workspace& ws, int* actual_thread_count,
-                             bool use_asm_kernel) {
+                             bool use_asm_kernel,
+                             const XK_EpilogueDesc<float>* epilogue) {
 #if XK_ENABLE_X86_AVX2_DISPATCH
     if (XK_has_avx2_fma()) {
-        gemm_avx2_blis_blas_f32_impl(trans_a, trans_b, M, N, K,
-                                     alpha, A, lda, B, ldb, beta, C, ldc,
-                                     MC, KC, NC, thread_count, axis, ws,
-                                     actual_thread_count, use_asm_kernel);
+        if (epilogue != nullptr) {
+            gemm_avx2_blis_blas_f32_impl<true>(trans_a, trans_b, M, N, K,
+                                              alpha, A, lda, B, ldb, beta, C, ldc,
+                                              MC, KC, NC, thread_count, axis, ws,
+                                              actual_thread_count, use_asm_kernel,
+                                              epilogue);
+        } else {
+            gemm_avx2_blis_blas_f32_impl<false>(trans_a, trans_b, M, N, K,
+                                               alpha, A, lda, B, ldb, beta, C, ldc,
+                                               MC, KC, NC, thread_count, axis, ws,
+                                               actual_thread_count, use_asm_kernel,
+                                               nullptr);
+        }
         return;
     }
 #else
     (void)MC; (void)KC; (void)NC; (void)axis; (void)ws; (void)use_asm_kernel;
 #endif
     scalar_gemm_blas_f32(trans_a, trans_b, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc,
-                         thread_count, actual_thread_count);
+                         thread_count, actual_thread_count, epilogue);
 }
 
 void gemm_avx2_blis_blas_f64(XK_Transpose trans_a, XK_Transpose trans_b,
@@ -2876,20 +3113,30 @@ void gemm_avx2_blis_blas_f64(XK_Transpose trans_a, XK_Transpose trans_b,
                              size_t MC, size_t KC, size_t NC,
                              int thread_count, XK_ParallelAxis axis,
                              XK_Workspace& ws, int* actual_thread_count,
-                             bool use_asm_kernel) {
+                             bool use_asm_kernel,
+                             const XK_EpilogueDesc<double>* epilogue) {
 #if XK_ENABLE_X86_AVX2_DISPATCH
     if (XK_has_avx2_fma()) {
-        gemm_avx2_blis_blas_f64_impl(trans_a, trans_b, M, N, K,
-                                     alpha, A, lda, B, ldb, beta, C, ldc,
-                                     MC, KC, NC, thread_count, axis, ws,
-                                     actual_thread_count, use_asm_kernel);
+        if (epilogue != nullptr) {
+            gemm_avx2_blis_blas_f64_impl<true>(trans_a, trans_b, M, N, K,
+                                              alpha, A, lda, B, ldb, beta, C, ldc,
+                                              MC, KC, NC, thread_count, axis, ws,
+                                              actual_thread_count, use_asm_kernel,
+                                              epilogue);
+        } else {
+            gemm_avx2_blis_blas_f64_impl<false>(trans_a, trans_b, M, N, K,
+                                               alpha, A, lda, B, ldb, beta, C, ldc,
+                                               MC, KC, NC, thread_count, axis, ws,
+                                               actual_thread_count, use_asm_kernel,
+                                               nullptr);
+        }
         return;
     }
 #else
     (void)MC; (void)KC; (void)NC; (void)axis; (void)ws; (void)use_asm_kernel;
 #endif
     scalar_gemm_blas_f64(trans_a, trans_b, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc,
-                         thread_count, actual_thread_count);
+                         thread_count, actual_thread_count, epilogue);
 }
 
 void gemm_avx2_blis_f64(const double* A, const double* B, double* C,
@@ -2931,6 +3178,49 @@ void gemm_avx2_blis_f64_omp(const double* A, const double* B, double* C,
     (void)MC; (void)KC; (void)NC; (void)axis; (void)ws; (void)use_asm_kernel;
 #endif
     scalar_gemm_f64(A, B, C, M, K, N, thread_count, actual_thread_count);
+}
+
+// ============================================================================
+// Epilogue tile dispatch: AVX2 when available, portable scalar otherwise
+// ============================================================================
+template <typename T>
+static void apply_epilogue_tile_scalar(T* C, size_t ldc, size_t rows,
+                                       size_t cols,
+                                       const XK_EpilogueDesc<T>& epi,
+                                       size_t row0, size_t col0) {
+    for (size_t r = 0; r < rows; ++r) {
+        T* row = C + r * ldc;
+        for (size_t j = 0; j < cols; ++j) {
+            T v = row[j] * epi.scale;
+            if (epi.bias_mode == XK_BiasMode::Col) v += epi.bias[col0 + j];
+            else if (epi.bias_mode == XK_BiasMode::Row) v += epi.bias[row0 + r];
+            row[j] = epilogue_activate<T>(v, epi.op);
+        }
+    }
+}
+
+void apply_epilogue_tile_f32(float* C, size_t ldc, size_t rows, size_t cols,
+                             const XK_EpilogueDesc<float>& epilogue,
+                             size_t row0, size_t col0) {
+#if XK_ENABLE_X86_AVX2_DISPATCH
+    if (XK_has_avx2_fma()) {
+        apply_epilogue_tile_avx2_f32(C, ldc, rows, cols, epilogue, row0, col0);
+        return;
+    }
+#endif
+    apply_epilogue_tile_scalar<float>(C, ldc, rows, cols, epilogue, row0, col0);
+}
+
+void apply_epilogue_tile_f64(double* C, size_t ldc, size_t rows, size_t cols,
+                             const XK_EpilogueDesc<double>& epilogue,
+                             size_t row0, size_t col0) {
+#if XK_ENABLE_X86_AVX2_DISPATCH
+    if (XK_has_avx2_fma()) {
+        apply_epilogue_tile_avx2_f64(C, ldc, rows, cols, epilogue, row0, col0);
+        return;
+    }
+#endif
+    apply_epilogue_tile_scalar<double>(C, ldc, rows, cols, epilogue, row0, col0);
 }
 
 }  // namespace xk_internal

@@ -93,7 +93,8 @@ void scalar_gemm_blas_row_impl(XK_Transpose trans_a, XK_Transpose trans_b,
                                T alpha, const T* A, size_t lda,
                                const T* B, size_t ldb,
                                T beta, T* C, size_t ldc,
-                               int threads, int* actual_thread_count) {
+                               int threads, int* actual_thread_count,
+                               const XK_EpilogueDesc<T>* epilogue) {
     if (actual_thread_count != nullptr) *actual_thread_count = 1;
     const bool ta = (trans_a == XK_Transpose::Trans);
     const bool tb = (trans_b == XK_Transpose::Trans);
@@ -108,33 +109,44 @@ void scalar_gemm_blas_row_impl(XK_Transpose trans_a, XK_Transpose trans_b,
         } else if (beta != one) {
             for (size_t j = 0; j < N; ++j) c_row[j] *= beta;
         }
-        if (K == 0 || alpha == zero) return;
-
-        if (!tb) {
-            // B is RowMajor (K x N): IKJ loop order for contiguous B access
-            for (size_t k = 0; k < K; ++k) {
-                const T a_val = alpha * (ta ? A[k * lda + i] : A[i * lda + k]);
-                const T* b_row = B + k * ldb;
+        if (K != 0 && alpha != zero) {
+            if (!tb) {
+                // B is RowMajor (K x N): IKJ loop order for contiguous B access
+                for (size_t k = 0; k < K; ++k) {
+                    const T a_val = alpha * (ta ? A[k * lda + i] : A[i * lda + k]);
+                    const T* b_row = B + k * ldb;
+                    for (size_t j = 0; j < N; ++j) {
+                        c_row[j] += a_val * b_row[j];
+                    }
+                }
+            } else {
+                // B is Transposed (stored as N x K): dot product along contiguous K
                 for (size_t j = 0; j < N; ++j) {
-                    c_row[j] += a_val * b_row[j];
+                    const T* b_col = B + j * ldb;
+                    T sum = zero;
+                    if (!ta) {
+                        const T* a_row = A + i * lda;
+                        for (size_t k = 0; k < K; ++k) {
+                            sum += a_row[k] * b_col[k];
+                        }
+                    } else {
+                        for (size_t k = 0; k < K; ++k) {
+                            sum += A[k * lda + i] * b_col[k];
+                        }
+                    }
+                    c_row[j] += alpha * sum;
                 }
             }
-        } else {
-            // B is Transposed (stored as N x K): dot product along contiguous K
+        }
+        if (epilogue != nullptr) {
             for (size_t j = 0; j < N; ++j) {
-                const T* b_col = B + j * ldb;
-                T sum = zero;
-                if (!ta) {
-                    const T* a_row = A + i * lda;
-                    for (size_t k = 0; k < K; ++k) {
-                        sum += a_row[k] * b_col[k];
-                    }
-                } else {
-                    for (size_t k = 0; k < K; ++k) {
-                        sum += A[k * lda + i] * b_col[k];
-                    }
+                T v = c_row[j] * epilogue->scale;
+                if (epilogue->bias_mode == XK_BiasMode::Col) {
+                    v += epilogue->bias[j];
+                } else if (epilogue->bias_mode == XK_BiasMode::Row) {
+                    v += epilogue->bias[i];
                 }
-                c_row[j] += alpha * sum;
+                c_row[j] = epilogue_activate<T>(v, epilogue->op);
             }
         }
     };
@@ -172,10 +184,12 @@ void scalar_gemm_blas_f32(XK_Transpose trans_a, XK_Transpose trans_b,
                           float alpha, const float* A, size_t lda,
                           const float* B, size_t ldb,
                           float beta, float* C, size_t ldc,
-                          int threads, int* actual_thread_count) {
+                          int threads, int* actual_thread_count,
+                          const XK_EpilogueDesc<float>* epilogue) {
     scalar_gemm_blas_row_impl<float>(trans_a, trans_b, M, N, K,
                                      alpha, A, lda, B, ldb,
-                                     beta, C, ldc, threads, actual_thread_count);
+                                     beta, C, ldc, threads, actual_thread_count,
+                                     epilogue);
 }
 
 void scalar_gemm_blas_f64(XK_Transpose trans_a, XK_Transpose trans_b,
@@ -183,10 +197,12 @@ void scalar_gemm_blas_f64(XK_Transpose trans_a, XK_Transpose trans_b,
                           double alpha, const double* A, size_t lda,
                           const double* B, size_t ldb,
                           double beta, double* C, size_t ldc,
-                          int threads, int* actual_thread_count) {
+                          int threads, int* actual_thread_count,
+                          const XK_EpilogueDesc<double>* epilogue) {
     scalar_gemm_blas_row_impl<double>(trans_a, trans_b, M, N, K,
                                       alpha, A, lda, B, ldb,
-                                      beta, C, ldc, threads, actual_thread_count);
+                                      beta, C, ldc, threads, actual_thread_count,
+                                      epilogue);
 }
 
 void scalar_gemm_i32_i64(const int32_t* A, const int32_t* B, int64_t* C,

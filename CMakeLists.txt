@@ -186,6 +186,11 @@ if(NVXK_ENABLE_BENCHMARKS)
     target_compile_options(nvxk PRIVATE ${NVXK_OPT_FLAGS})
     target_link_libraries(nvxk PRIVATE nvxk_core)
 
+    # Chặng 3: Transformer encoder block (Pre-LN) verification & benchmark.
+    add_executable(nvxk_transformer_bench benchmarks/transformer_block_bench.cpp)
+    target_compile_options(nvxk_transformer_bench PRIVATE ${NVXK_OPT_FLAGS})
+    target_link_libraries(nvxk_transformer_bench PRIVATE nvxk_core)
+
     add_executable(nvxk_cli src/cli/nvxk_cli.cpp)
     target_compile_options(nvxk_cli PRIVATE ${NVXK_OPT_FLAGS})
     target_link_libraries(nvxk_cli PRIVATE nvxk_core)

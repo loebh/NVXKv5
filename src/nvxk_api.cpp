@@ -31,6 +31,34 @@ void set_c_error(const char* msg) {
     g_last_c_error = msg ? msg : "";
 }
 
+template <typename T>
+XK_EpilogueDesc<T> make_epilogue_from_c(int op, const T* bias, int bias_mode,
+                                        T scale) {
+    if (op < NVXK_EPI_NONE || op > NVXK_EPI_SCALE) {
+        throw std::invalid_argument("invalid epilogue_op enum");
+    }
+    if (bias_mode < NVXK_BIAS_NONE || bias_mode > NVXK_BIAS_ROW) {
+        throw std::invalid_argument("invalid bias_mode enum");
+    }
+    if (bias_mode != NVXK_BIAS_NONE && bias == nullptr) {
+        throw std::invalid_argument("bias is null while bias_mode != NVXK_BIAS_NONE");
+    }
+    XK_EpilogueOp op_cpp = XK_EpilogueOp::None;
+    switch (op) {
+        case NVXK_EPI_RELU: op_cpp = XK_EpilogueOp::Relu; break;
+        case NVXK_EPI_GELU: op_cpp = XK_EpilogueOp::Gelu; break;
+        case NVXK_EPI_SILU: op_cpp = XK_EpilogueOp::Silu; break;
+        case NVXK_EPI_SCALE: op_cpp = XK_EpilogueOp::Scale; break;
+        default: op_cpp = XK_EpilogueOp::None; break;
+    }
+    const XK_BiasMode mode_cpp = (bias_mode == NVXK_BIAS_COL)
+                                     ? XK_BiasMode::Col
+                                     : ((bias_mode == NVXK_BIAS_ROW)
+                                            ? XK_BiasMode::Row
+                                            : XK_BiasMode::None);
+    return XK_EpilogueDesc<T>(op_cpp, bias, mode_cpp, scale);
+}
+
 size_t resolve_effective_budget(size_t workload_budget, const XK_Workspace& ws) {
     const size_t ws_budget = ws.memory_budget_bytes();
     if (workload_budget == 0) return ws_budget;
@@ -205,6 +233,17 @@ size_t checked_strided_span_bytes(size_t outer_dim, size_t inner_dim,
     return xk_detail::checked_element_count(span_elems, elem_bytes);
 }
 
+template <typename T, typename U>
+const XK_EpilogueDesc<U>* retype_epilogue(const XK_EpilogueDesc<T>* epi,
+                                         XK_EpilogueDesc<U>& storage) {
+    if (epi == nullptr) return nullptr;
+    storage.op = epi->op;
+    storage.bias = reinterpret_cast<const U*>(epi->bias);
+    storage.bias_mode = epi->bias_mode;
+    storage.scale = static_cast<U>(epi->scale);
+    return &storage;
+}
+
 template <typename T>
 XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
                                 XK_Transpose trans_a,
@@ -213,21 +252,45 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
                                 T alpha, const T* A, size_t lda,
                                 const T* B, size_t ldb,
                                 T beta, T* C, size_t ldc,
+                                const XK_EpilogueDesc<T>* epilogue,
                                 const XK_WorkloadDesc* opts,
                                 XK_Workspace* workspace,
                                 const XK_HardwareProfile* profile,
                                 int* actual_thread_count) {
     if (actual_thread_count != nullptr) *actual_thread_count = 1;
 
+    if (epilogue != nullptr &&
+        epilogue->bias_mode != XK_BiasMode::None && epilogue->bias == nullptr) {
+        throw std::invalid_argument(
+            "XK_gemm_fused: null bias pointer with a non-NONE bias mode");
+    }
+    const bool epilogue_active =
+        epilogue != nullptr && xk_internal::epilogue_is_active(*epilogue);
+
     // Canonicalize ColMajor into equivalent RowMajor via:
     //   C^T = alpha * op(B)^T * op(A)^T + beta * C^T
+    // The logical C space is transposed too, so Col bias becomes Row bias.
     if (layout == XK_Layout::ColMajor) {
+        XK_EpilogueDesc<T> swapped;
+        const XK_EpilogueDesc<T>* swapped_ptr = nullptr;
+        if (epilogue != nullptr) {
+            swapped.op = epilogue->op;
+            swapped.bias = epilogue->bias;
+            swapped.scale = epilogue->scale;
+            swapped.bias_mode = (epilogue->bias_mode == XK_BiasMode::Col)
+                                    ? XK_BiasMode::Row
+                                    : ((epilogue->bias_mode == XK_BiasMode::Row)
+                                           ? XK_BiasMode::Col
+                                           : XK_BiasMode::None);
+            swapped_ptr = &swapped;
+        }
         return gemm_blas_impl<T>(XK_Layout::RowMajor,
                                  trans_b, trans_a,
                                  N, M, K,
                                  alpha, B, ldb,
                                  A, lda,
                                  beta, C, ldc,
+                                 swapped_ptr,
                                  opts, workspace, profile, actual_thread_count);
     }
 
@@ -286,6 +349,17 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
                 for (size_t j = 0; j < N; ++j) c_row[j] *= beta;
             }
         }
+        if (epilogue_active) {
+            for (size_t i = 0; i < M; ++i) {
+                T* c_row = C + i * ldc;
+                for (size_t j = 0; j < N; ++j) {
+                    T v = c_row[j] * epilogue->scale;
+                    if (epilogue->bias_mode == XK_BiasMode::Col) v += epilogue->bias[j];
+                    else if (epilogue->bias_mode == XK_BiasMode::Row) v += epilogue->bias[i];
+                    c_row[j] = xk_internal::epilogue_activate<T>(v, epilogue->op);
+                }
+            }
+        }
         return plan;
     }
 
@@ -302,7 +376,9 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
 
     // Zero-overhead fast-path: RowMajor, NoTrans, NoTrans, alpha=1, beta=0, tight ld
     // Reuse already-computed `plan` instead of re-invoking XK_plan_gemm (ARC-01).
-    if (!ta && !tb && alpha == one && beta == zero &&
+    // A non-trivial epilogue must not take this path (it would silently skip it).
+    if (!epilogue_active &&
+        !ta && !tb && alpha == one && beta == zero &&
         lda == K && ldb == N && ldc == N) {
         if (sizeof(T) == sizeof(float)) {
             const float* af = reinterpret_cast<const float*>(A);
@@ -425,23 +501,28 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
     if (XK_has_avx2_fma() && plan.kernel != XK_KernelKind::ScalarIkj) {
         const bool use_asm = (plan.kernel == XK_KernelKind::Avx2Blis6x16Asm) ||
                              (eff_wd.prefer_asm_kernel && XK_has_avx2_asm_kernel());
+        const XK_EpilogueDesc<T>* active_epi = epilogue_active ? epilogue : nullptr;
         if (sizeof(T) == sizeof(float)) {
+            XK_EpilogueDesc<float> epi_storage;
+            const XK_EpilogueDesc<float>* epi_f = retype_epilogue(active_epi, epi_storage);
             xk_internal::gemm_avx2_blis_blas_f32(
                 trans_a, trans_b, M, N, K,
                 static_cast<float>(alpha), reinterpret_cast<const float*>(A), lda,
                 reinterpret_cast<const float*>(B), ldb,
                 static_cast<float>(beta), reinterpret_cast<float*>(C), ldc,
                 plan.mc, plan.kc, plan.nc, plan.threads, plan.axis, ws,
-                actual_thread_count, use_asm);
+                actual_thread_count, use_asm, epi_f);
         } else {
             const bool use_asm_f64 = eff_wd.prefer_asm_kernel && XK_has_avx2_asm_kernel();
+            XK_EpilogueDesc<double> epi_storage;
+            const XK_EpilogueDesc<double>* epi_d = retype_epilogue(active_epi, epi_storage);
             xk_internal::gemm_avx2_blis_blas_f64(
                 trans_a, trans_b, M, N, K,
                 static_cast<double>(alpha), reinterpret_cast<const double*>(A), lda,
                 reinterpret_cast<const double*>(B), ldb,
                 static_cast<double>(beta), reinterpret_cast<double*>(C), ldc,
                 plan.mc, plan.kc, plan.nc, plan.threads, plan.axis, ws,
-                actual_thread_count, use_asm_f64);
+                actual_thread_count, use_asm_f64, epi_d);
         }
         return plan;
     }
@@ -449,20 +530,27 @@ XK_ExecutionPlan gemm_blas_impl(XK_Layout layout,
     // Zero-allocation portable scalar BLAS fallback
     plan.kernel = XK_KernelKind::ScalarIkj;
     plan.required_workspace_bytes = 0;
-    if (sizeof(T) == sizeof(float)) {
-        xk_internal::scalar_gemm_blas_f32(
-            trans_a, trans_b, M, N, K,
-            static_cast<float>(alpha), reinterpret_cast<const float*>(A), lda,
-            reinterpret_cast<const float*>(B), ldb,
-            static_cast<float>(beta), reinterpret_cast<float*>(C), ldc,
-            plan.threads, actual_thread_count);
-    } else {
-        xk_internal::scalar_gemm_blas_f64(
-            trans_a, trans_b, M, N, K,
-            static_cast<double>(alpha), reinterpret_cast<const double*>(A), lda,
-            reinterpret_cast<const double*>(B), ldb,
-            static_cast<double>(beta), reinterpret_cast<double*>(C), ldc,
-            plan.threads, actual_thread_count);
+    {
+        const XK_EpilogueDesc<T>* active_epi = epilogue_active ? epilogue : nullptr;
+        if (sizeof(T) == sizeof(float)) {
+            XK_EpilogueDesc<float> epi_storage;
+            const XK_EpilogueDesc<float>* epi_f = retype_epilogue(active_epi, epi_storage);
+            xk_internal::scalar_gemm_blas_f32(
+                trans_a, trans_b, M, N, K,
+                static_cast<float>(alpha), reinterpret_cast<const float*>(A), lda,
+                reinterpret_cast<const float*>(B), ldb,
+                static_cast<float>(beta), reinterpret_cast<float*>(C), ldc,
+                plan.threads, actual_thread_count, epi_f);
+        } else {
+            XK_EpilogueDesc<double> epi_storage;
+            const XK_EpilogueDesc<double>* epi_d = retype_epilogue(active_epi, epi_storage);
+            xk_internal::scalar_gemm_blas_f64(
+                trans_a, trans_b, M, N, K,
+                static_cast<double>(alpha), reinterpret_cast<const double*>(A), lda,
+                reinterpret_cast<const double*>(B), ldb,
+                static_cast<double>(beta), reinterpret_cast<double*>(C), ldc,
+                plan.threads, actual_thread_count, epi_d);
+        }
     }
     return plan;
 }
@@ -486,6 +574,7 @@ XK_ExecutionPlan XK_gemm_blas(XK_Layout layout,
                               int* actual_thread_count) {
     return gemm_blas_impl<float>(layout, trans_a, trans_b, M, N, K,
                                  alpha, A, lda, B, ldb, beta, C, ldc,
+                                 nullptr,
                                  opts, workspace, profile, actual_thread_count);
 }
 
@@ -502,6 +591,43 @@ XK_ExecutionPlan XK_gemm_blas(XK_Layout layout,
                               int* actual_thread_count) {
     return gemm_blas_impl<double>(layout, trans_a, trans_b, M, N, K,
                                   alpha, A, lda, B, ldb, beta, C, ldc,
+                                  nullptr,
+                                  opts, workspace, profile, actual_thread_count);
+}
+
+XK_ExecutionPlan XK_gemm_fused(XK_Layout layout,
+                               XK_Transpose trans_a,
+                               XK_Transpose trans_b,
+                               size_t M, size_t N, size_t K,
+                               float alpha, const float* A, size_t lda,
+                               const float* B, size_t ldb,
+                               float beta, float* C, size_t ldc,
+                               const XK_EpilogueDesc<float>& epilogue,
+                               const XK_WorkloadDesc* opts,
+                               XK_Workspace* workspace,
+                               const XK_HardwareProfile* profile,
+                               int* actual_thread_count) {
+    return gemm_blas_impl<float>(layout, trans_a, trans_b, M, N, K,
+                                 alpha, A, lda, B, ldb, beta, C, ldc,
+                                 &epilogue,
+                                 opts, workspace, profile, actual_thread_count);
+}
+
+XK_ExecutionPlan XK_gemm_fused(XK_Layout layout,
+                               XK_Transpose trans_a,
+                               XK_Transpose trans_b,
+                               size_t M, size_t N, size_t K,
+                               double alpha, const double* A, size_t lda,
+                               const double* B, size_t ldb,
+                               double beta, double* C, size_t ldc,
+                               const XK_EpilogueDesc<double>& epilogue,
+                               const XK_WorkloadDesc* opts,
+                               XK_Workspace* workspace,
+                               const XK_HardwareProfile* profile,
+                               int* actual_thread_count) {
+    return gemm_blas_impl<double>(layout, trans_a, trans_b, M, N, K,
+                                  alpha, A, lda, B, ldb, beta, C, ldc,
+                                  &epilogue,
                                   opts, workspace, profile, actual_thread_count);
 }
 
@@ -884,6 +1010,80 @@ NVXK_API int nvxk_dgemm_ex(int layout, int trans_a, int trans_b,
 
 NVXK_API int nvxk_has_avx2_fma(void) {
     return XK_has_avx2_fma() ? 1 : 0;
+}
+
+NVXK_API int nvxk_sgemm_fused(const float* A, const float* B, float* C,
+                              size_t M, size_t K, size_t N,
+                              int epilogue_op, const float* bias, int bias_mode,
+                              float scale, int threads, int* out_threads_used) {
+    try {
+        const XK_EpilogueDesc<float> epi =
+            make_epilogue_from_c<float>(epilogue_op, bias, bias_mode, scale);
+        XK_WorkloadDesc wd(M, K, N, sizeof(float));
+        if (threads > 0) {
+            wd.mode = XK_ExecMode::Manual;
+            wd.manual_threads = threads;
+        } else {
+            wd.mode = XK_ExecMode::Auto;
+        }
+        XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans, XK_Transpose::NoTrans,
+                      M, N, K, 1.0f, A, K, B, N, 0.0f, C, N, epi,
+                      &wd, nullptr, nullptr, out_threads_used);
+        set_c_error("");
+        return NVXK_OK;
+    } catch (const std::invalid_argument& e) {
+        set_c_error(e.what());
+        return NVXK_ERR_INVALID_ARG;
+    } catch (const std::length_error& e) {
+        set_c_error(e.what());
+        return NVXK_ERR_LENGTH;
+    } catch (const std::bad_alloc& e) {
+        set_c_error(e.what());
+        return NVXK_ERR_OOM;
+    } catch (const std::exception& e) {
+        set_c_error(e.what());
+        return NVXK_ERR_INTERNAL;
+    } catch (...) {
+        set_c_error("unknown error");
+        return NVXK_ERR_INTERNAL;
+    }
+}
+
+NVXK_API int nvxk_dgemm_fused(const double* A, const double* B, double* C,
+                              size_t M, size_t K, size_t N,
+                              int epilogue_op, const double* bias, int bias_mode,
+                              double scale, int threads, int* out_threads_used) {
+    try {
+        const XK_EpilogueDesc<double> epi =
+            make_epilogue_from_c<double>(epilogue_op, bias, bias_mode, scale);
+        XK_WorkloadDesc wd(M, K, N, sizeof(double));
+        if (threads > 0) {
+            wd.mode = XK_ExecMode::Manual;
+            wd.manual_threads = threads;
+        } else {
+            wd.mode = XK_ExecMode::Auto;
+        }
+        XK_gemm_fused(XK_Layout::RowMajor, XK_Transpose::NoTrans, XK_Transpose::NoTrans,
+                      M, N, K, 1.0, A, K, B, N, 0.0, C, N, epi,
+                      &wd, nullptr, nullptr, out_threads_used);
+        set_c_error("");
+        return NVXK_OK;
+    } catch (const std::invalid_argument& e) {
+        set_c_error(e.what());
+        return NVXK_ERR_INVALID_ARG;
+    } catch (const std::length_error& e) {
+        set_c_error(e.what());
+        return NVXK_ERR_LENGTH;
+    } catch (const std::bad_alloc& e) {
+        set_c_error(e.what());
+        return NVXK_ERR_OOM;
+    } catch (const std::exception& e) {
+        set_c_error(e.what());
+        return NVXK_ERR_INTERNAL;
+    } catch (...) {
+        set_c_error("unknown error");
+        return NVXK_ERR_INTERNAL;
+    }
 }
 
 NVXK_API int nvxk_calibrate(double budget_ms) {
