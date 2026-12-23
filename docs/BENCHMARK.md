@@ -53,7 +53,7 @@ Script sẽ lần lượt build, chạy đủ 3 bộ test, đo ma trận vuông 
 ## 4. Kết quả Thực nghiệm Đã Xác minh (Sandbox Linux)
 
 * **Môi trường đo**: `Intel(R) Xeon(R) Platinum 8481C` (2 nhân vật lý / 2 luồng logic, L1d = 48 KiB, L2 = 2 MiB, L3 = 105 MiB, RAM 7.8 GiB), Linux 6.12 x86-64, GCC 12.2.0 (`-O3 -fopenmp`, không dùng `-mavx2` toàn cục).
-* **Tệp dữ liệu gốc**: Lưu sẵn trong thư mục `results/` (`v2_opt_*.csv`, `v2_thin*.csv`, `v2_cold_auto.csv`, `nvxk_vs_openblas.csv`, `memory_budget_tradeoff.csv`).
+* **Tệp dữ liệu gốc**: Lưu trữ trong `results/archive/` (`results/archive/xeon-8481c-v2/` cho `v2_opt_*.csv`, `v2_thin*.csv`, `v2_cold_auto.csv`, `memory_budget_tradeoff.csv`; `results/archive/i7-7700-v5/nvxk_vs_openblas.csv` cho bản đo OpenBLAS hiện tại; `results/v2_opt_auto_asm.csv` vẫn ở `results/` làm tệp import mặc định của Workbench).
 
 ### 4.1. So sánh Microkernel (`f32`, 7 mẫu/điểm)
 

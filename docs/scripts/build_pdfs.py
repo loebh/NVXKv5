@@ -578,19 +578,19 @@ def render_html_string(title: str, subtitle: str, doc_code: str, version: str,
 CHART_1_HTML = (
     '<figure>'
     f'<img src="file://{os.path.join(ASSETS_DIR, "chart_microkernel_perf.png")}" alt="Biểu đồ hiệu năng microkernel NVXK v2"/>'
-    '<figcaption>Biểu đồ 1: Hiệu năng Microkernel NVXK v2 trên Xeon 8481C (2C/2T, GCC 12.2.0, trích từ results/v2_opt_*.csv).</figcaption>'
+    '<figcaption>Biểu đồ 1: Hiệu năng Microkernel NVXK v2 trên Xeon 8481C (2C/2T, GCC 12.2.0, trích từ results/archive/xeon-8481c-v2/v2_opt_*.csv).</figcaption>'
     '</figure>'
 )
 CHART_2_HTML = (
     '<figure>'
     f'<img src="file://{os.path.join(ASSETS_DIR, "chart_vs_openblas.png")}" alt="Biểu đồ đối chiếu NVXK v2 vs OpenBLAS"/>'
-    '<figcaption>Biểu đồ 2: Đối chiếu NVXK v2 (C ABI, 256-bit AVX2) với OpenBLAS 0.3.27 (trích từ results/nvxk_vs_openblas.csv).</figcaption>'
+    '<figcaption>Biểu đồ 2: Đối chiếu NVXK v2 (C ABI, 256-bit AVX2) với OpenBLAS 0.3.27 (trích từ results/archive/i7-7700-v5/nvxk_vs_openblas.csv).</figcaption>'
     '</figure>'
 )
 CHART_3_HTML = (
     '<figure>'
     f'<img src="file://{os.path.join(ASSETS_DIR, "chart_memory_budget.png")}" alt="Biểu đồ đường cong ngân sách bộ nhớ"/>'
-    '<figcaption>Biểu đồ 3: Đường cong suy giảm mềm theo ngân sách bộ nhớ tạm trên 1024³ SGEMM (trích từ results/memory_budget_tradeoff.csv).</figcaption>'
+    '<figcaption>Biểu đồ 3: Đường cong suy giảm mềm theo ngân sách bộ nhớ tạm trên 1024³ SGEMM (trích từ results/archive/xeon-8481c-v2/memory_budget_tradeoff.csv).</figcaption>'
     '</figure>'
 )
 

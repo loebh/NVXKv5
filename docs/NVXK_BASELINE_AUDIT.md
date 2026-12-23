@@ -40,7 +40,7 @@ NVXK is a C++17 numerical kernel library with C/C++ public APIs, an adaptive GEM
 - CTest baseline: 3/3 suites passed.
 - 128x128x128 warm-cache, 1 thread, AVX2 algorithm: median 51.42 GFLOPS, max relative error `2.96e-06`.
 - 512x512x512 cold-cache, adaptive algorithm: median 115.28 GFLOPS, max relative error `1.36e-05`; planner selected 8 threads and completed in 0.0023286 s median.
-- Raw 512 result: `results/baseline_512_warm_cold.csv`
-- Raw 128 result: `results/baseline_128.csv`
+- Raw 512 result: `results/archive/i7-7700-v5/baseline_512_warm_cold.csv`
+- Raw 128 result: `results/archive/i7-7700-v5/baseline_128.csv`
 
 These are baseline measurements, not promises of portable performance. Hardware counters and OpenBLAS/BLIS comparisons were not available in the initial run and remain explicitly unverified.

@@ -13,7 +13,7 @@ The following 4-thread controlled update supplements, rather than replaces, the 
 
 The 512³ FP32 improvement is attributed to N-axis square planning and is FP32-only; a 15-run 512³ FP64 M/N test retained M-axis (92.974 vs 87.893 GFLOPS).
 
-> All figures below are **genuinely measured** on the build host (`results/v5_unified_bench.csv` and `results/v5_unified_bench.json`). No simulated, extrapolated, or fabricated metrics are included.
+> All figures below are **genuinely measured** on the build host (`results/archive/xeon-8481c-v5/v5_unified_bench.csv` and `results/archive/xeon-8481c-v5/v5_unified_bench.json`). No simulated, extrapolated, or fabricated metrics are included.
 
 ## 1. Measurement Environment & Methodology
 
@@ -30,7 +30,7 @@ The 512³ FP32 improvement is attributed to N-axis square planning and is FP32-o
   - `Softmax 4099 f32`: `max_abs = 4.66e-10` (`< 1e-6`)
   - `LayerNorm 4099 f32`: `max_abs = 1.19e-7` (`< 1e-4`)
 
-## 2. Measured Results (`results/v5_unified_bench.csv`)
+## 2. Measured Results (`results/archive/xeon-8481c-v5/v5_unified_bench.csv`)
 
 | Category | Op | Dims | Dtype | Backend | Thr | Pin | Median (ms) | GFLOPS | GB/s | Speedup vs Scalar |
 | :--- | :--- | :--- | :--- | :--- | ---: | :---: | ---: | ---: | ---: | ---: |

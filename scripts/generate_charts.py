@@ -33,9 +33,9 @@ def load_csv(path):
 
 
 # 1. Figure 1: Intrinsics vs Hand-Tuned x86-64 ASM (1T & 2T)
-avx2_1t = load_csv("results/v2_opt_avx2.csv")
-asm_1t = load_csv("results/v2_opt_avx2_asm.csv")
-auto_2t = load_csv("results/v2_opt_auto.csv")
+avx2_1t = load_csv("results/archive/xeon-8481c-v2/v2_opt_avx2.csv")
+asm_1t = load_csv("results/archive/xeon-8481c-v2/v2_opt_avx2_asm.csv")
+auto_2t = load_csv("results/archive/xeon-8481c-v2/v2_opt_auto.csv")
 auto_asm_2t = load_csv("results/v2_opt_auto_asm.csv")
 
 sizes = [f"{r['M']}³" for r in avx2_1t]
@@ -79,7 +79,7 @@ fig.savefig("docs/figures/fig1_intrinsics_vs_asm.png", bbox_inches="tight")
 plt.close(fig)
 
 # 2. Figure 2: NVXK v2 vs OpenBLAS 0.3.27 (f32 & f64)
-comp = load_csv("results/nvxk_vs_openblas.csv")
+comp = load_csv("results/archive/i7-7700-v5/nvxk_vs_openblas.csv")
 f32_rows = [r for r in comp if r["dtype"] == "f32"]
 f64_rows = [r for r in comp if r["dtype"] == "f64"]
 
@@ -118,7 +118,7 @@ fig.savefig("docs/figures/fig2_nvxk_vs_openblas.png", bbox_inches="tight")
 plt.close(fig)
 
 # 3. Figure 3: Memory-Budget Graceful Degradation Curve (1024^3)
-mb = load_csv("results/memory_budget_tradeoff.csv")
+mb = load_csv("results/archive/xeon-8481c-v2/memory_budget_tradeoff.csv")
 # Deduplicate identical allocated_kb (64 MiB and 4 MiB budgets both allocate 2256 KiB)
 seen = set()
 alloc_kb, gf_mb, budgets = [], [], []

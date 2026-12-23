@@ -34,11 +34,11 @@ Các tệp CSV xuất từ `nvxk.exe --csv <file>` có phần đầu chú thích
 - **Tăng tốc (Speedup)**: $\text{Speedup} = \frac{\text{median\_ms}_{\text{scalar\_baseline}}}{\text{median\_ms}_{\text{backend}}}$ (chỉ tính khi cùng phiên có đo baseline `ikj`/`naive`).
 - **Hệ số biến thiên (Jitter / CV)**: $\text{CV} = \frac{\text{stddev}}{\text{mean}} \times 100\%$. Nếu `CV > 10%`, Insights Engine tự gắn cảnh báo nghi ngờ nhiễu lịch trình OS hoặc thay đổi xung CPU.
 
-## 3. Kết quả Thực nghiệm Đã Xác minh (Số liệu Thật từ `results/*.csv`)
+## 3. Kết quả Thực nghiệm Đã Xác minh (Số liệu Thật từ `results/archive/**/*.csv`)
 
 > **Minh bạch tuyệt đối**: Toàn bộ số liệu dưới đây trích nguyên trạng từ thư mục `results/` đo trên **Intel Xeon Platinum 8481C** (2 nhân vật lý / 2 luồng logic, L1d 48 KiB, L2 2 MiB, L3 105 MiB, Linux 6.12, GCC 12.2.0 `-O3 -fopenmp`, không dùng `-mavx2` toàn cục). **Không có bất kỳ số liệu giả lập nào cho i7-7700** — để đo trên i7-7700 Windows, hãy chạy `.\scripts\run_experiments.ps1`.
 
-### 3.1. Hiệu năng Microkernel (`f32`, 7 mẫu/điểm — `results/v2_opt_*.csv` & `v2_thin4.csv`)
+### 3.1. Hiệu năng Microkernel (`f32`, 7 mẫu/điểm — `results/archive/xeon-8481c-v2/v2_opt_*.csv` & `results/archive/xeon-8481c-v2/v2_thin4.csv`)
 
 | Hình dạng (`M×K×N`) | Baseline `v0` (1T) | NVXK `v2` Intrinsics (1T) | NVXK `v2` ASM (1T) | NVXK `v2` Auto-ASM (1T/2T) | Sai số cực đại |
 | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -58,7 +58,7 @@ Các tệp CSV xuất từ `nvxk.exe --csv <file>` có phần đầu chú thích
 | `f32` | **`4×1024×1024`** | **58.82 GF** (2T) | 22.25 GF | **264.3%** | `1.23e-05` |
 | `f64` | `1024×1024×1024` | 76.55 GF (2T) | 137.36 GF | 55.7% | `5.19e-14` |
 
-### 3.3. Đánh đổi Ngân sách Bộ nhớ (`1024³`, `f32`, 2T — `results/memory_budget_tradeoff.csv`)
+### 3.3. Đánh đổi Ngân sách Bộ nhớ (`1024³`, `f32`, 2T — `results/archive/xeon-8481c-v2/memory_budget_tradeoff.csv`)
 
 | Ngân sách (`KiB`) | Thực cấp phát (`KiB`) | Khối `(MC, KC, NC)` | Co khối | Thông lượng | Tỷ lệ giữ thông lượng |
 | ---: | ---: | :---: | :---: | ---: | ---: |

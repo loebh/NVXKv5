@@ -6,7 +6,7 @@ and generates publication-ready Roofline plots (B&W for PL IV + Color for Poster
 
 Usage:
     python analyze_roofline_khkt.py --demo --out-dir ./khkt_plots
-    python analyze_roofline_khkt.py --csv results/nvxk_vs_openblas.csv --out-dir ./khkt_plots
+    python analyze_roofline_khkt.py --csv results/archive/i7-7700-v5/nvxk_vs_openblas.csv --out-dir ./khkt_plots
     python analyze_roofline_khkt.py --compare-csv ram_sweep.csv --group-col budget --group-a 256KiB --group-b 512KiB --value-col gflops
 """
 

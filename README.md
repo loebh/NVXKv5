@@ -219,8 +219,7 @@ make test-san
 
 #### 2026-12-14 Reproducibility & Thread-Sweep Baseline
 
-Measured on Intel(R) Core(TM) i7-7700 @ 3.60 GHz, 4 physical / 8 logical CPUs,
-L1d 32 KiB, L2 256 KiB, L3 8 MiB, MinGW-W64 GCC, warm-cache, 5 median samples.
+> **Metadata:** CPU Intel(R) Core(TM) i7-7700 @ 3.60 GHz (4 physical / 8 logical CPUs; L1d 32 KiB, L2 256 KiB, L3 8 MiB); NVXK v5.0.0; 5 median samples; warm-cache; threads 1, 2, 4; MSYS2 UCRT64 MinGW-w64 GCC. Raw CSV: `results/archive/i7-7700-v5/postchange_512_thread_sweep.csv`.
 
 | Shape | Algorithm | Threads | Median | GFLOPS | Max relative error |
 |---|---|---:|---:|---:|---:|
@@ -230,6 +229,8 @@ L1d 32 KiB, L2 256 KiB, L3 8 MiB, MinGW-W64 GCC, warm-cache, 5 median samples.
 
 #### Final 512×512×512 1T–8T SMT Sweep
 
+> **Metadata:** CPU Intel(R) Core(TM) i7-7700 @ 3.60 GHz (4 physical / 8 logical CPUs); NVXK v5.0.0; 11 samples; warm-cache; threads 1, 2, 4, 8 (OMP); max relative error 1.3587e-05. Raw CSV: `results/archive/i7-7700-v5/square_omp_smt_final.csv`.
+
 | Threads | Median | GFLOPS | Speedup vs 1T |
 |---:|---:|---:|---:|
 | 1 | 0.003628 s | 74.00 | 1.00× |
@@ -238,10 +239,10 @@ L1d 32 KiB, L2 256 KiB, L3 8 MiB, MinGW-W64 GCC, warm-cache, 5 median samples.
 | 8 | 0.001355 s | 198.09 | 2.68× |
 
 The 4T→8T SMT step measured 21.50% additional throughput in this run. Raw measurements:
-`results/square_omp_smt_final.csv`.
+`results/archive/i7-7700-v5/square_omp_smt_final.csv`.
 
-Raw output is preserved in `results/postchange_512_thread_sweep.csv`. A pre-change cold-cache
-512³ adaptive observation remains in `results/baseline_512_warm_cold.csv`; it is not directly
+Raw output is preserved in `results/archive/i7-7700-v5/postchange_512_thread_sweep.csv`. A pre-change cold-cache
+512³ adaptive observation remains in `results/archive/i7-7700-v5/baseline_512_warm_cold.csv`; it is not directly
 compared with these warm-cache measurements because cache policy differs.
 
 #### Core microkernel dispatch update
@@ -261,6 +262,8 @@ AVX2 loops on supported x86-64 CPUs. Explicit `Scalar` runtime configuration and
 their measured dispatch because DOT and layernorm showed stronger Highway results.
 
 Measured head-to-head via `scripts/bench_vs_openblas.py --threads 4` against NumPy 2.5.5 / SciPy-OpenBLAS 0.3.34 on Windows 11 (MSYS2 UCRT64 GCC, Release build, warm-cache):
+
+> **Metadata:** CPU Intel(R) Core(TM) i7-7700 @ 3.60 GHz (4 physical / 8 logical CPUs); NVXK v5.0.0 (C ABI); 9 samples per backend per shape; warm-cache; 4 threads. Raw CSV: `results/archive/i7-7700-v5/nvxk_vs_openblas.csv`.
 
 | Dtype | Shape (`M×K×N`) | NVXK (GFLOPS) | OpenBLAS (GFLOPS) | NVXK / OpenBLAS | MaxRelErr |
 | :---: | :--- | :---: | :---: | :---: | :---: |

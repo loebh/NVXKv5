@@ -196,7 +196,7 @@ add_table(
     ],
 )
 performance.add_paragraph(
-    "Raw CSV: results/postchange_512_thread_sweep.csv"
+    "Raw CSV: results/archive/i7-7700-v5/postchange_512_thread_sweep.csv"
 )
 
 performance.add_heading("4. Baseline Observations", level=1)
