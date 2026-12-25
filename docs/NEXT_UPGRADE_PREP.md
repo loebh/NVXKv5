@@ -1,6 +1,7 @@
 # NVXK v5 — Next-upgrade preparation / handover
 
-State at preparation time: branch `fix/planner-256-axisn` @ `421e004`
+State at preparation time: branch `fix/planner-256-axisn` @ `421e004`, plus
+`4eccb1d` (hosted-CI fix, see below)
 (version stays **5.0.0** everywhere: `PROJECT_VERSION 5.0.0`,
 `NVXK_UNIFIED_VERSION_STRING "5.0.0"`, portable binary ON by default —
 `-march=native` is only added when `NVXK_PORTABLE_BINARY=OFF`, and AVX2
@@ -45,13 +46,17 @@ cmake --build build-scalar -j 8
 ctest --test-dir build-scalar --output-on-failure
 ```
 
-## First action for the next stage: let hosted CI speak
+## Hosted CI: green (verified 2026-12-25)
 
-This chain has only been built on Windows/MSYS2 so far. The push of
-`fix/planner-256-axisn` triggers `.github/workflows/ci.yml`
-(Linux GCC default, Linux Clang ASan+UBSan, Linux scalar + install smoke,
-Windows UCRT64). Fix any platform-specific breakage **before** adding
-features — especially the sanitizer job, which has never run on this tree.
+The first push triggered CI run #1, which failed in the two Linux jobs
+(built everywhere, `workbench_test` failed only on Linux). Root cause:
+`resolve_results_csv_path` let `..\secret.csv` through on POSIX because
+`\` is not a separator there. Fixed by `4eccb1d` (reject `\` in CSV import
+names on all platforms; reproduced and verified under WSL Ubuntu for both
+GCC-default and Clang ASan+UBSan). CI run #2 at `4eccb1d`: **all 4 jobs
+pass** (Linux GCC default, Linux Clang ASan+UBSan, Linux scalar + install
+smoke, Windows UCRT64). Keep it that way: push early, watch CI before
+adding features.
 
 ## Known open items (do not rediscover)
 
@@ -78,10 +83,11 @@ features — especially the sanitizer job, which has never run on this tree.
 
 ## Suggested order for the next upgrade
 
-1. Watch/fix hosted CI (above). Keep version at **5.0.x** unless a release
-   stage explicitly decides otherwise; do not touch `PROJECT_VERSION`,
-   `NVXKConfigVersion.cmake` generation, README version lines, or UI text
-   for feature work.
+1. Keep hosted CI green (push early and often; the Linux jobs caught a
+   real platform bug that Windows testing could not). Keep version at
+   **5.0.x** unless a release stage explicitly decides otherwise; do not
+   touch `PROJECT_VERSION`, `NVXKConfigVersion.cmake` generation, README
+   version lines, or UI text for feature work.
 2. Thin-M MT threshold for `4x1024x1024`-class shapes (regret item 1),
    measured with `nvxk_planner_regret` before/after.
 3. Re-verify `1024³` axis choice on a quieter host (currently AxisM by
