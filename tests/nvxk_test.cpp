@@ -446,6 +446,9 @@ void test_gemv_row1_register_kernel() {
 void test_planner_gemv_mt_threshold() {
 #if defined(_OPENMP)
     if (omp_get_max_threads() < 2) return;
+    // The 1T lock keys on the AVX2 Thin-M (Avx2GemvRow1) regime; under the
+    // portable scalar fallback the planner has no such stream to model.
+    if (!XK_has_avx2_fma()) return;
     // i7-7700-like profile with calibrated 1T peak, DRAM bandwidth and the
     // measured OpenMP sync costs (fork ~42 us, barrier ~47 us -> tau ~90 us).
     XK_HardwareProfile i7;
@@ -486,6 +489,7 @@ void test_planner_gemv_mt_threshold() {
 void test_planner_small_m_wide_n_axis() {
 #if defined(_OPENMP)
     if (omp_get_max_threads() < 2) return;  // planner caps threads to the OMP limit
+    if (!XK_has_avx2_fma()) return;  // axis choice only matters on the AVX2 BLIS path
     const XK_HardwareProfile prof = XK_get_active_profile();
     struct Case { size_t M, K, N; int threads; };
     // Measured small-M / wide-N AI shapes: AxisN wins on 2/4/8 threads.
