@@ -653,7 +653,11 @@ bool resolve_results_csv_path(const std::string& results_dir,
         return false;
     }
     for (const unsigned char c : requested) {
-        if (c < 0x20 || c == 0x7f) {
+        // '\\' is a path separator on Windows but an ordinary character on
+        // POSIX, where "..\\secret.csv" would otherwise pass as a plain file
+        // name inside the results directory. Reject it on every platform so
+        // the confinement rule does not depend on the host OS.
+        if (c < 0x20 || c == 0x7f || c == '\\') {
             out_error = "Invalid CSV file name";
             return false;
         }
